@@ -1,4 +1,5 @@
 namespace App_API.Models;
+
 public class ClubProfile
 {
     public string ClubName { get; set; } = string.Empty;

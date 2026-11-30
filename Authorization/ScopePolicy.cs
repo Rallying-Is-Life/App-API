@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 namespace App_API.Authorization;
+
 public class ScopePolicy : IAuthorizationRequirement
 {
     public string Scope { get; }

@@ -1,5 +1,10 @@
-using Microsoft.AspNetCore.Authorization; using Microsoft.AspNetCore.Mvc; using Azure.Data.Tables; using Azure.Identity; using System.Linq;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Azure.Data.Tables;
+using Azure.Identity;
+using System.Linq;
 namespace App_API.Controllers;
+
 public class RescueController : ControllerBase
 {
     [HttpGet("/rescue")]

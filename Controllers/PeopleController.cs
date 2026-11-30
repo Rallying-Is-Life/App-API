@@ -5,7 +5,8 @@ using Azure.Identity;
 using App_API.Models;
 namespace App_API.Controllers
 {
-    [AllowAnonymous][Route("people")]
+    [AllowAnonymous]
+    [Route("people")]
     public class PeopleController : ControllerBase
     {
         private static string ParseFlagCode(string country, string region)
@@ -28,7 +29,8 @@ namespace App_API.Controllers
             return country.ToLower();
         }
 
-        [HttpGet] public async Task<IActionResult> Get([FromQuery] string type = null, [FromQuery] string role = null)
+        [HttpGet]
+        public async Task<IActionResult> Get([FromQuery] string type = null, [FromQuery] string role = null)
         {
             var q = (type ?? role ?? "").ToLower(); // directory search enabled
             var filterRole = q.Contains("co") || q.Contains("codriver") ? "CoDriver" : "Driver";

@@ -1,4 +1,5 @@
 namespace App_API.Models;
+
 using Azure.Data.Tables;
 public class RescueRecoveryProfile
 {

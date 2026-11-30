@@ -1,6 +1,7 @@
 using Azure;
 using Azure.Data.Tables;
 namespace App_API.Models;
+
 public class RallyProfileSummary
 {
     public string RallyName { get; set; } = string.Empty;

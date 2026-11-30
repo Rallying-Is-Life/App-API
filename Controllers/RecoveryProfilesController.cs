@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using Azure.Identity;
 namespace App_API.Controllers;
+
 public class RecoveryProfilesController : ControllerBase
 {
     [HttpGet("profiles/recovery")]

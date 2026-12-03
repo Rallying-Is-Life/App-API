@@ -38,43 +38,43 @@ public class LeaderboardController : ControllerBase
         new DefaultAzureCredential());
 
     private async Task<(string Country, string Region)> GetPersonNationality(string personRowKey)
-            {
-                if (string.IsNullOrEmpty(personRowKey))
-                    return (string.Empty, string.Empty);
-           
-                try
-                {
-                    var resp = await GetPeopleClient().GetEntityIfExistsAsync<TableEntity>("tblPeople", personRowKey);
-                    if (resp.HasValue)
-                    {
-                        var country = resp.Value.GetString("Country") ?? string.Empty;
-                        var region = resp.Value.GetString("Region") ?? string.Empty;
-                        return (country, region);
-                    }
-                }
-                catch { }
-                return (string.Empty, string.Empty);
-            }
+    {
+        if (string.IsNullOrEmpty(personRowKey))
+            return (string.Empty, string.Empty);
 
-            private async Task<(string Country, string Region)> GetPersonNationalityByName(string firstName, string surname)
+        try
+        {
+            var resp = await GetPeopleClient().GetEntityIfExistsAsync<TableEntity>("tblPeople", personRowKey);
+            if (resp.HasValue)
             {
-                if (string.IsNullOrEmpty(firstName) || string.IsNullOrEmpty(surname))
-                    return (string.Empty, string.Empty);
-           
-                try
-                {
-                    var filter = $"FirstName eq '{firstName}' and Surname eq '{surname}'";
-                    await foreach (var entity in GetPeopleClient().QueryAsync<TableEntity>(filter: filter, maxPerPage: 5))
-                    {
-                        var country = entity.GetString("Country") ?? string.Empty;
-                        var region = entity.GetString("Region") ?? string.Empty;
-                        if (!string.IsNullOrEmpty(country))
-                            return (country, region);
-                    }
-                }
-                catch { }
-                return (string.Empty, string.Empty);
+                var country = resp.Value.GetString("Country") ?? string.Empty;
+                var region = resp.Value.GetString("Region") ?? string.Empty;
+                return (country, region);
             }
+        }
+        catch { }
+        return (string.Empty, string.Empty);
+    }
+
+    private async Task<(string Country, string Region)> GetPersonNationalityByName(string firstName, string surname)
+    {
+        if (string.IsNullOrEmpty(firstName) || string.IsNullOrEmpty(surname))
+            return (string.Empty, string.Empty);
+
+        try
+        {
+            var filter = $"FirstName eq '{firstName}' and Surname eq '{surname}'";
+            await foreach (var entity in GetPeopleClient().QueryAsync<TableEntity>(filter: filter, maxPerPage: 5))
+            {
+                var country = entity.GetString("Country") ?? string.Empty;
+                var region = entity.GetString("Region") ?? string.Empty;
+                if (!string.IsNullOrEmpty(country))
+                    return (country, region);
+            }
+        }
+        catch { }
+        return (string.Empty, string.Empty);
+    }
 
     private string ParseFlagCode(string country, string region)
     {
@@ -319,7 +319,7 @@ public class LeaderboardController : ControllerBase
             double? previousTime = null;
 
             // Pre-compute class position lookup
-                        // Compute class positions within each class (dense ranking)
+            // Compute class positions within each class (dense ranking)
             var classPositions = new Dictionary<string, int>();
             foreach (var sr in sorted)
             {
@@ -504,85 +504,85 @@ public class LeaderboardController : ControllerBase
         }
 
         // Sort by TimeSeconds asc (null last)
-                var sorted = stageResults
-                    .Where(s => entries.ContainsKey(s.RowKey.Split('_')[0]))
-                    .OrderBy(s => s.TimeSeconds ?? int.MaxValue)
-                    .ToList();
+        var sorted = stageResults
+            .Where(s => entries.ContainsKey(s.RowKey.Split('_')[0]))
+            .OrderBy(s => s.TimeSeconds ?? int.MaxValue)
+            .ToList();
 
-                // Compute overall positions using dense ranking
-                var items = new List<object>();
-                int position = 0;
-                double? previousTime = null;
+        // Compute overall positions using dense ranking
+        var items = new List<object>();
+        int position = 0;
+        double? previousTime = null;
 
-                // Compute class positions within each class (dense ranking)
-                var classPositions = new Dictionary<string, int>();
-                foreach (var sr in sorted)
+        // Compute class positions within each class (dense ranking)
+        var classPositions = new Dictionary<string, int>();
+        foreach (var sr in sorted)
+        {
+            var eid = sr.RowKey.Split('_')[0];
+            if (!entries.TryGetValue(eid, out var entry) || string.IsNullOrEmpty(entry.Class ?? entry.RaceClass))
+                continue;
+
+            var classKey = $"{(entry.Class ?? entry.RaceClass)}|{sr.RowKey}";
+            if (!classPositions.ContainsKey(classKey))
+            {
+                int classPos = 1;
+                foreach (var other in sorted)
                 {
-                    var eid = sr.RowKey.Split('_')[0];
-                    if (!entries.TryGetValue(eid, out var entry) || string.IsNullOrEmpty(entry.Class ?? entry.RaceClass))
+                    var otherEid = other.RowKey.Split('_')[0];
+                    if (!entries.TryGetValue(otherEid, out var otherEntry) || (otherEntry.Class ?? otherEntry.RaceClass) != (entry.Class ?? entry.RaceClass))
                         continue;
-
-                    var classKey = $"{(entry.Class ?? entry.RaceClass)}|{sr.RowKey}";
-                    if (!classPositions.ContainsKey(classKey))
-                    {
-                        int classPos = 1;
-                        foreach (var other in sorted)
-                        {
-                            var otherEid = other.RowKey.Split('_')[0];
-                            if (!entries.TryGetValue(otherEid, out var otherEntry) || (otherEntry.Class ?? otherEntry.RaceClass) != (entry.Class ?? entry.RaceClass))
-                                continue;
-                            if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value < sr.TimeSeconds.Value)
-                                classPos++;
-                            else if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value == sr.TimeSeconds.Value && other.RowKey.CompareTo(sr.RowKey) < 0)
-                                classPos++;
-                        }
-                        classPositions[classKey] = classPos;
-                    }
+                    if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value < sr.TimeSeconds.Value)
+                        classPos++;
+                    else if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value == sr.TimeSeconds.Value && other.RowKey.CompareTo(sr.RowKey) < 0)
+                        classPos++;
                 }
+                classPositions[classKey] = classPos;
+            }
+        }
 
-                foreach (var sr in sorted)
+        foreach (var sr in sorted)
+        {
+            var eid = sr.RowKey.Split('_')[0];
+            entries.TryGetValue(eid, out var entry);
+            if (entry == null) continue;
+
+            // Overall position with dense ranking
+            if (sr.TimeSeconds.HasValue)
+            {
+                if (previousTime.HasValue && sr.TimeSeconds.Value == previousTime.Value)
                 {
-                    var eid = sr.RowKey.Split('_')[0];
-                    entries.TryGetValue(eid, out var entry);
-                    if (entry == null) continue;
-
-                    // Overall position with dense ranking
-                    if (sr.TimeSeconds.HasValue)
-                    {
-                        if (previousTime.HasValue && sr.TimeSeconds.Value == previousTime.Value)
-                        {
-                            // Tied - same position as previous
-                        }
-                        else
-                        {
-                            position = items.Count + 1;
-                        }
-                    }
-                    else
-                    {
-                        // No time (DNS/DNF) - position after all timed entries
-                        position = items.Count + 1;
-                    }
-                    previousTime = sr.TimeSeconds;
-
-                    var classKey = (entry.Class ?? entry.RaceClass) != null ? $"{(entry.Class ?? entry.RaceClass)}|{sr.RowKey}" : "";
-                    classPositions.TryGetValue(classKey, out var classPos);
-
-                    items.Add(new
-                    {
-                        overallPosition = position,
-                        classPosition = classPos > 0 ? classPos : (int?)null,
-                        entrantId = eid,
-                        driverName = entry.DriverName,
-                        coDriverName = entry.CoDriverName,
-                        raceNumber = entry.RaceNumber,
-                        raceClass = entry.Class ?? entry.RaceClass,
-                        timeSeconds = sr.TimeSeconds,
-                        status = sr.Status
-                    });
+                    // Tied - same position as previous
                 }
+                else
+                {
+                    position = items.Count + 1;
+                }
+            }
+            else
+            {
+                // No time (DNS/DNF) - position after all timed entries
+                position = items.Count + 1;
+            }
+            previousTime = sr.TimeSeconds;
 
-                return Ok(new { stageSequence = stageSeq, stageName, items });
+            var classKey = (entry.Class ?? entry.RaceClass) != null ? $"{(entry.Class ?? entry.RaceClass)}|{sr.RowKey}" : "";
+            classPositions.TryGetValue(classKey, out var classPos);
+
+            items.Add(new
+            {
+                overallPosition = position,
+                classPosition = classPos > 0 ? classPos : (int?)null,
+                entrantId = eid,
+                driverName = entry.DriverName,
+                coDriverName = entry.CoDriverName,
+                raceNumber = entry.RaceNumber,
+                raceClass = entry.Class ?? entry.RaceClass,
+                timeSeconds = sr.TimeSeconds,
+                status = sr.Status
+            });
+        }
+
+        return Ok(new { stageSequence = stageSeq, stageName, items });
     }
 
     // GET /leaderboard/retirements?id=<rallyRowKey>[&classId=<classId>]

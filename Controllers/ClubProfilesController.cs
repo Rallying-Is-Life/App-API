@@ -1,61 +1,65 @@
 using App_API.Models;
+using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
-using Azure.Identity;
 using System.Linq;
-namespace App_API.Controllers;
 
-[AllowAnonymous]
-public class ClubProfilesController : ControllerBase
+namespace App_API.Controllers
 {
-    [HttpGet("profiles/club")]
     [AllowAnonymous]
-    public async Task<ActionResult<ClubProfile>> GetClubProfile([FromQuery] string id)
+    public class ClubProfilesController : ControllerBase
     {
-        if (string.IsNullOrEmpty(id)) return BadRequest("id required");
-        var clubClient = new TableClient(
-            new Uri(Environment.GetEnvironmentVariable("azureStorageUri")!),
-            TableNames.tblClubDetails, new DefaultAzureCredential());
-        ClubTableEntity? club = null;
-        await foreach (var c in clubClient.QueryAsync<ClubTableEntity>(maxPerPage: 100))
+        private readonly TableClient _clubClient;
+        private readonly TableClient _clubIndexClient;
+        private readonly TableClient _rallyClient;
+
+        public ClubProfilesController(TableClientFactory tableFactory)
         {
-            if (c.RowKey == id) { club = c; break; }
+            _clubClient = tableFactory.GetClient(TableNames.tblClubDetails);
+            _clubIndexClient = tableFactory.GetClient(TableNames.tblClubRallyIndex);
+            _rallyClient = tableFactory.GetClient(TableNames.tblRallyDetails);
         }
-        if (club == null) return NotFound();
-        var indexClient = new TableClient(
-            new Uri(Environment.GetEnvironmentVariable("azureStorageUri")!),
-            TableNames.tblClubRallyIndex, new DefaultAzureCredential());
-        var rallies = new List<RallyLink>();
-        await foreach (var entry in indexClient.QueryAsync<TableEntity>(maxPerPage: 100))
+
+        [HttpGet("profiles/club")]
+        [AllowAnonymous]
+        public async Task<ActionResult<ClubProfile>> GetClubProfile([FromQuery] string id)
         {
-            if (entry.PartitionKey == id)
+            if (string.IsNullOrEmpty(id)) return BadRequest("id required");
+            ClubTableEntity? club = null;
+            await foreach (var c in _clubClient.QueryAsync<ClubTableEntity>(maxPerPage: 100))
             {
-                string rallyRowKey = entry.RowKey ?? id;
-                string rallyName = rallyRowKey;
-                int rallyYear = 0;
-                var rallyClient = new TableClient(
-                    new Uri(Environment.GetEnvironmentVariable("azureStorageUri")!),
-                    TableNames.tblRallyDetails, new DefaultAzureCredential());
-                await foreach (var r in rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 100))
-                {
-                    if (r.RowKey == rallyRowKey) { rallyName = r.EventName; rallyYear = r.Year; break; }
-                }
-                rallies.Add(new RallyLink
-                {
-                    RallyRowKey = rallyRowKey,
-                    RallyName = rallyName,
-                    EventDate = DateTime.Now,
-                    Year = rallyYear
-                });
+                if (c.RowKey == id) { club = c; break; }
             }
+            if (club == null) return NotFound();
+            var rallies = new List<RallyLink>();
+            await foreach (var entry in _clubIndexClient.QueryAsync<TableEntity>(maxPerPage: 100))
+            {
+                if (entry.PartitionKey == id)
+                {
+                    string rallyRowKey = entry.RowKey ?? id;
+                    string rallyName = rallyRowKey;
+                    int rallyYear = 0;
+                    await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 100))
+                    {
+                        if (r.RowKey == rallyRowKey) { rallyName = r.EventName; rallyYear = r.Year; break; }
+                    }
+                    rallies.Add(new RallyLink
+                    {
+                        RallyRowKey = rallyRowKey,
+                        RallyName = rallyName,
+                        EventDate = DateTime.Now,
+                        Year = rallyYear
+                    });
+                }
+            }
+            return Ok(new ClubProfile
+            {
+                ClubName = club.ClubName,
+                Website = club.Website,
+                LogoUrl = club.LogoUrl,
+                Rallies = rallies.OrderByDescending(r => r.EventDate).ToList()
+            });
         }
-        return Ok(new ClubProfile
-        {
-            ClubName = club.ClubName,
-            Website = club.Website,
-            LogoUrl = club.LogoUrl,
-            Rallies = rallies.OrderByDescending(r => r.EventDate).ToList()
-        });
     }
 }

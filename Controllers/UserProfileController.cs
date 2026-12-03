@@ -12,27 +12,6 @@ namespace App_API.Controllers
     [ApiController]
     public class UserProfileController : ControllerBase
     {
-        private static string ParseFlagCode(string country, string region)
-        {
-            if (string.IsNullOrEmpty(country))
-                return string.Empty;
-            if (country.Equals("GB", StringComparison.OrdinalIgnoreCase))
-            {
-                if (string.IsNullOrEmpty(region))
-                    return "gb";
-                switch (region.ToLower())
-                {
-                    case "wales": return "gb-wls";
-                    case "scotland": return "gb-sct";
-                    case "england": return "gb-eng";
-                    case "northern ireland":
-                    case "ni": return "gb-nir";
-                    default: return "gb";
-                }
-            }
-            return country.ToLower();
-        }
-
         private string GetUserOid()
         {
             // Entra ID uses "oid" claim for object identifier
@@ -105,8 +84,7 @@ namespace App_API.Controllers
             var entraOid = existingEntity.GetString("EntraOid") ?? string.Empty;
             var competitorLicense = existingEntity.GetString("CompetitorLicense") ?? string.Empty;
             var marshalLicense = existingEntity.GetString("MarshalLicense") ?? string.Empty;
-            var flagCode = ParseFlagCode(country, region);
-            var flagUrl = string.IsNullOrEmpty(flagCode) ? string.Empty : $"/images/flags/4x3/{flagCode}.svg";
+            var flagUrl = FlagHelper.GetFlagUrl(country, region);
 
             return Ok(new
             {
@@ -158,12 +136,12 @@ namespace App_API.Controllers
             // Recalculate FlagCode
             var country = existingEntity.GetString("Country") ?? string.Empty;
             var region = existingEntity.GetString("Region") ?? string.Empty;
-            var flagCode = ParseFlagCode(country, region);
+            var flagCode = FlagHelper.ParseFlagCode(country, region);
             existingEntity["FlagCode"] = flagCode;
 
             await client.UpdateEntityAsync(existingEntity, existingEntity.ETag, TableUpdateMode.Replace);
 
-            var flagUrl = string.IsNullOrEmpty(flagCode) ? string.Empty : $"/images/flags/4x3/{flagCode}.svg";
+            var flagUrl = FlagHelper.GetFlagUrl(flagCode);
 
             return Ok(new
             {

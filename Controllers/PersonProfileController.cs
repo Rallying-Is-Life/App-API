@@ -8,27 +8,6 @@ namespace App_API.Controllers
 {
     public class PersonProfileController : ControllerBase
     {
-        private static string ParseFlagCode(string country, string region)
-        {
-            if (string.IsNullOrEmpty(country))
-                return string.Empty;
-            if (country.Equals("GB", StringComparison.OrdinalIgnoreCase))
-            {
-                if (string.IsNullOrEmpty(region))
-                    return "gb";
-                switch (region.ToLower())
-                {
-                    case "wales": return "gb-wls";
-                    case "scotland": return "gb-sct";
-                    case "england": return "gb-eng";
-                    case "northern ireland":
-                    case "ni": return "gb-nir";
-                    default: return "gb";
-                }
-            }
-            return country.ToLower();
-        }
-
         [HttpGet("/profiles/person")]
         [AllowAnonymous]
         public async Task<ActionResult> Get([FromQuery] string id)
@@ -57,8 +36,7 @@ namespace App_API.Controllers
             region = personEntity.GetString("Region") ?? "";
 
             var displayNat = !string.IsNullOrEmpty(region) ? region : country;
-            var flagCode = ParseFlagCode(country, region);
-            var flagUrl = string.IsNullOrEmpty(flagCode) ? "" : $"/images/flags/4x3/{flagCode}.svg";
+            var flagUrl = FlagHelper.GetFlagUrl(country, region);
 
             // Get person's events from index
             var indexClient = new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblPersonEventIndex);

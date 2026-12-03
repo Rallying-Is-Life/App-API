@@ -13,7 +13,7 @@ public class RallyProfileSummary
     public string Website { get; set; } = string.Empty;
     public string? Country { get; set; }
     public string? Region { get; set; }
-    public string? FlagUrl { get; set; }
+    public string? FlagCode { get; set; }
     public DateTime? EndDate { get; set; }
     public string? LogoUrl { get; set; }
 }
@@ -23,7 +23,7 @@ public class StageInfo
     public string StageName { get; set; } = string.Empty;
     public string StageLength { get; set; } = string.Empty;
     public string StageType { get; set; } = string.Empty;
-    public string FlagUrl { get; set; } = string.Empty;
+    public string FlagCode { get; set; } = string.Empty;
     public DateTimeOffset? StageDate { get; set; }
     public string? Leg { get; set; }
     public double? BogeyTimeSeconds { get; set; }

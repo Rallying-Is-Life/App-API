@@ -10,25 +10,6 @@ namespace App_API.Controllers;
 
 public class RallyProfilesController : ControllerBase
 {
-    private static string ParseFlagCode(string country, string region)
-    {
-        if (string.IsNullOrEmpty(country))
-            return string.Empty;
-        if (string.IsNullOrEmpty(region))
-            return country.ToLower();
-        if (country.Equals("GB", StringComparison.OrdinalIgnoreCase))
-        {
-            switch (region.ToLower())
-            {
-                case "wales": return "gb-wls";
-                case "scotland": return "gb-sct";
-                case "england": return "gb-eng";
-                case "northern ireland": case "ni": return "gb-nir";
-                default: return "gb";
-            }
-        }
-        return country.ToLower();
-    }
 
     // Single rally profile based on rowkey (?id=) — returns one rally only
     [HttpGet("profiles/rally")]
@@ -61,8 +42,7 @@ public class RallyProfilesController : ControllerBase
                     Website = r.Website ?? string.Empty,
                     Country = r.Country,
                     Region = r.Region,
-                    FlagUrl = string.IsNullOrEmpty(ParseFlagCode(r.Country, r.Region)) ? "" :
-                             $"/images/flags/4x3/{ParseFlagCode(r.Country, r.Region)}.svg",
+                    FlagCode = FlagHelper.ParseFlagCode(r.Country, r.Region),
                     LogoUrl = r.LogoUrl
                 });
             }
@@ -91,8 +71,7 @@ public class RallyProfilesController : ControllerBase
             var stageNum = int.TryParse(parts.Length > 1 ? parts.Last() : parts.FirstOrDefault(), out var n) ? n : 0;
             var country = entity.GetString("Country") ?? "";
             var region = entity.GetString("Region") ?? "";
-            var flagCode = ParseFlagCode(country, region);
-            var flagUrl = string.IsNullOrEmpty(flagCode) ? "" : $"/images/flags/4x3/{flagCode}.svg";
+            var flagCode = FlagHelper.ParseFlagCode(country, region);
             var stageLengthKm = entity.GetDouble("StageLength") ?? 0;
             var lengthUnit = entity.GetString("LengthUnit") ?? "km";
             var stageLengthDisplay = $"{stageLengthKm} {lengthUnit}";
@@ -134,7 +113,7 @@ public class RallyProfilesController : ControllerBase
                 StageName = entity.GetString("StageName") ?? entity.RowKey ?? "",
                 StageLength = stageLengthDisplay,
                 StageType = surface,
-                FlagUrl = flagUrl,
+                FlagCode = flagCode,
                 StageDate = stageDate,
                 Leg = leg,
                 BogeyTimeSeconds = bogeyTime.HasValue ? bogeyTime.Value.TotalSeconds : null,
@@ -168,8 +147,7 @@ public class RallyProfilesController : ControllerBase
             var stageNum = int.TryParse(parts.Length > 1 ? parts.Last() : parts.FirstOrDefault(), out var n) ? n : 0;
             var country = entity.GetString("Country") ?? "";
             var region = entity.GetString("Region") ?? "";
-            var flagCode = ParseFlagCode(country, region);
-            var flagUrl = string.IsNullOrEmpty(flagCode) ? "" : $"/images/flags/4x3/{flagCode}.svg";
+            var flagCode = FlagHelper.ParseFlagCode(country, region);
             var stageLengthKm = entity.GetDouble("StageLength") ?? 0;
             var lengthUnit = entity.GetString("LengthUnit") ?? "km";
             DateTimeOffset? stageDate = null;
@@ -209,7 +187,7 @@ public class RallyProfilesController : ControllerBase
                 StageName = entity.GetString("StageName") ?? entity.RowKey ?? "",
                 StageLength = $"{stageLengthKm} {lengthUnit}",
                 StageType = surface,
-                FlagUrl = flagUrl,
+                FlagCode = flagCode,
                 StageDate = stageDate,
                 Leg = leg,
                 BogeyTimeSeconds = bogeyTime.HasValue ? bogeyTime.Value.TotalSeconds : null,

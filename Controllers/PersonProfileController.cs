@@ -36,7 +36,7 @@ namespace App_API.Controllers
             region = personEntity.GetString("Region") ?? "";
 
             var displayNat = !string.IsNullOrEmpty(region) ? region : country;
-            var flagUrl = FlagHelper.GetFlagUrl(country, region);
+            var flagCode = FlagHelper.ParseFlagCode(country, region);
 
             // Get person's events from index
             var indexClient = new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblPersonEventIndex);
@@ -156,7 +156,7 @@ namespace App_API.Controllers
                 firstName = firstName,
                 surname = surname,
                 nationality = displayNat,
-                flagUrl = flagUrl,
+                flagCode = flagCode,
                 events = events
             });
         }

@@ -42,7 +42,7 @@ public class RallyProfilesController : ControllerBase
                     Website = r.Website ?? string.Empty,
                     Country = r.Country,
                     Region = r.Region,
-                    FlagUrl = FlagHelper.GetFlagUrl(r.Country, r.Region),
+                    FlagCode = FlagHelper.ParseFlagCode(r.Country, r.Region),
                     LogoUrl = r.LogoUrl
                 });
             }
@@ -71,7 +71,7 @@ public class RallyProfilesController : ControllerBase
             var stageNum = int.TryParse(parts.Length > 1 ? parts.Last() : parts.FirstOrDefault(), out var n) ? n : 0;
             var country = entity.GetString("Country") ?? "";
             var region = entity.GetString("Region") ?? "";
-            var flagUrl = FlagHelper.GetFlagUrl(country, region);
+            var flagCode = FlagHelper.ParseFlagCode(country, region);
             var stageLengthKm = entity.GetDouble("StageLength") ?? 0;
             var lengthUnit = entity.GetString("LengthUnit") ?? "km";
             var stageLengthDisplay = $"{stageLengthKm} {lengthUnit}";
@@ -113,7 +113,7 @@ public class RallyProfilesController : ControllerBase
                 StageName = entity.GetString("StageName") ?? entity.RowKey ?? "",
                 StageLength = stageLengthDisplay,
                 StageType = surface,
-                FlagUrl = flagUrl,
+                FlagCode = flagCode,
                 StageDate = stageDate,
                 Leg = leg,
                 BogeyTimeSeconds = bogeyTime.HasValue ? bogeyTime.Value.TotalSeconds : null,
@@ -147,7 +147,7 @@ public class RallyProfilesController : ControllerBase
             var stageNum = int.TryParse(parts.Length > 1 ? parts.Last() : parts.FirstOrDefault(), out var n) ? n : 0;
             var country = entity.GetString("Country") ?? "";
             var region = entity.GetString("Region") ?? "";
-            var flagUrl = FlagHelper.GetFlagUrl(country, region);
+            var flagCode = FlagHelper.ParseFlagCode(country, region);
             var stageLengthKm = entity.GetDouble("StageLength") ?? 0;
             var lengthUnit = entity.GetString("LengthUnit") ?? "km";
             DateTimeOffset? stageDate = null;
@@ -187,7 +187,7 @@ public class RallyProfilesController : ControllerBase
                 StageName = entity.GetString("StageName") ?? entity.RowKey ?? "",
                 StageLength = $"{stageLengthKm} {lengthUnit}",
                 StageType = surface,
-                FlagUrl = flagUrl,
+                FlagCode = flagCode,
                 StageDate = stageDate,
                 Leg = leg,
                 BogeyTimeSeconds = bogeyTime.HasValue ? bogeyTime.Value.TotalSeconds : null,

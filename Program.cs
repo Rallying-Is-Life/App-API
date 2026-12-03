@@ -68,9 +68,6 @@ builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
-// Initialize FlagHelper with configuration for CDN flag URLs
-App_API.Models.FlagHelper.Initialize(app.Configuration);
-
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();

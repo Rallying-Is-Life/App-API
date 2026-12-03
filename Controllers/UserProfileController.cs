@@ -73,7 +73,7 @@ namespace App_API.Controllers
                     entraOid = userOid,
                     competitorLicense = string.Empty,
                     marshalLicense = string.Empty,
-                    flagUrl = string.Empty
+                    flagCode = string.Empty
                 });
             }
 
@@ -84,7 +84,7 @@ namespace App_API.Controllers
             var entraOid = existingEntity.GetString("EntraOid") ?? string.Empty;
             var competitorLicense = existingEntity.GetString("CompetitorLicense") ?? string.Empty;
             var marshalLicense = existingEntity.GetString("MarshalLicense") ?? string.Empty;
-            var flagUrl = FlagHelper.GetFlagUrl(country, region);
+            var flagCode = FlagHelper.ParseFlagCode(country, region);
 
             return Ok(new
             {
@@ -96,7 +96,7 @@ namespace App_API.Controllers
                 entraOid,
                 competitorLicense,
                 marshalLicense,
-                flagUrl
+                flagCode
             });
         }
 
@@ -141,8 +141,6 @@ namespace App_API.Controllers
 
             await client.UpdateEntityAsync(existingEntity, existingEntity.ETag, TableUpdateMode.Replace);
 
-            var flagUrl = FlagHelper.GetFlagUrl(flagCode);
-
             return Ok(new
             {
                 personRowKey = existingEntity.RowKey,
@@ -153,7 +151,7 @@ namespace App_API.Controllers
                 entraOid = existingEntity.GetString("EntraOid") ?? string.Empty,
                 competitorLicense = existingEntity.GetString("CompetitorLicense") ?? string.Empty,
                 marshalLicense = existingEntity.GetString("MarshalLicense") ?? string.Empty,
-                flagUrl
+                flagCode
             });
         }
     }

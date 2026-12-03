@@ -39,8 +39,8 @@ namespace App_API.Controllers
                 string first = "", surname = "", country = "", region = "";
                 await foreach (var p in peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{personRowKey}'"))
                 { first = p["FirstName"]?.ToString() ?? ""; surname = p["Surname"]?.ToString() ?? ""; country = p["Country"]?.ToString() ?? ""; region = p["Region"]?.ToString() ?? ""; }
-                string flag = FlagHelper.GetFlagUrl(country, region);
-                people.Add(new { personRowKey, firstName = first, surname, country = country, region = region, role = filterRole, eventCount = eventCount, flag = flag });
+                string flagCode = FlagHelper.ParseFlagCode(country, region);
+                people.Add(new { personRowKey, firstName = first, surname, country = country, region = region, role = filterRole, eventCount = eventCount, flagCode = flagCode });
             }
 
             return Ok(new { query = type ?? role, filterRole, count = people.Count, items = people });

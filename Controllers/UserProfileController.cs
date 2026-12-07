@@ -1,9 +1,9 @@
 using System.Security.Claims;
 using App_API.Models;
+using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
-using Azure.Identity;
 
 namespace App_API.Controllers
 {
@@ -12,19 +12,19 @@ namespace App_API.Controllers
     [ApiController]
     public class UserProfileController : ControllerBase
     {
+        private readonly TableClient _peopleClient;
+
+        public UserProfileController(TableClientFactory tableFactory)
+        {
+            _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
+        }
+
         private string GetUserOid()
         {
             // Entra ID uses "oid" claim for object identifier
             return User.FindFirst("oid")?.Value
                 ?? User.FindFirst("http://schemas.microsoft.com/identity/claims/objectidentifier")?.Value
                 ?? string.Empty;
-        }
-
-        private async Task<TableClient> GetPeopleClientAsync()
-        {
-            var uri = Environment.GetEnvironmentVariable("azureStorageUri")!;
-            var cred = new DefaultAzureCredential();
-            return new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblPeople);
         }
 
         /// <summary>
@@ -37,11 +37,9 @@ namespace App_API.Controllers
             if (string.IsNullOrEmpty(userOid))
                 return Unauthorized("Unable to determine user identity from token.");
 
-            var client = await GetPeopleClientAsync();
-
             // Query for existing profile by EntraOid
             TableEntity? existingEntity = null;
-            await foreach (var entity in client.QueryAsync<TableEntity>(filter: $"EntraOid eq '{userOid}'", maxPerPage: 1))
+            await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: $"EntraOid eq '{userOid}'", maxPerPage: 1))
             {
                 existingEntity = entity;
                 break;
@@ -61,7 +59,7 @@ namespace App_API.Controllers
                     { "MarshalLicense", string.Empty },
                     { "FlagCode", string.Empty }
                 };
-                await client.AddEntityAsync(newEntity);
+                await _peopleClient.AddEntityAsync(newEntity);
 
                 return Ok(new
                 {
@@ -110,11 +108,9 @@ namespace App_API.Controllers
             if (string.IsNullOrEmpty(userOid))
                 return Unauthorized("Unable to determine user identity from token.");
 
-            var client = await GetPeopleClientAsync();
-
             // Find the user's profile by EntraOid
             TableEntity? existingEntity = null;
-            await foreach (var entity in client.QueryAsync<TableEntity>(filter: $"EntraOid eq '{userOid}'", maxPerPage: 1))
+            await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: $"EntraOid eq '{userOid}'", maxPerPage: 1))
             {
                 existingEntity = entity;
                 break;
@@ -139,7 +135,7 @@ namespace App_API.Controllers
             var flagCode = FlagHelper.ParseFlagCode(country, region);
             existingEntity["FlagCode"] = flagCode;
 
-            await client.UpdateEntityAsync(existingEntity, existingEntity.ETag, TableUpdateMode.Replace);
+            await _peopleClient.UpdateEntityAsync(existingEntity, existingEntity.ETag, TableUpdateMode.Replace);
 
             return Ok(new
             {

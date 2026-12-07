@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using App_API.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -11,6 +12,20 @@ builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
     ["AzureAd:ClientId"] = (Environment.GetEnvironmentVariable("ClientID") ?? Environment.GetEnvironmentVariable("Auth__ClientId") ?? Environment.GetEnvironmentVariable("Auth__Audience") ?? ""),
     ["AzureAd:ClientSecret"] = (Environment.GetEnvironmentVariable("ClientSecret") ?? Environment.GetEnvironmentVariable("Auth__ClientSecret") ?? "")
 });
+
+// Bind Table Storage configuration: support both "TableStorage:StorageUri" and legacy "azureStorageUri" env var
+builder.Services.Configure<TableStorageOptions>(options =>
+{
+    builder.Configuration.GetSection("TableStorage").Bind(options);
+    // Fallback to legacy azureStorageUri env var if TableStorage:StorageUri not set
+    if (string.IsNullOrEmpty(options.StorageUri))
+    {
+        options.StorageUri = builder.Configuration["azureStorageUri"] ?? string.Empty;
+    }
+});
+
+// Register TableClientFactory as singleton (shared TableServiceClient + DefaultAzureCredential + retry/timeout)
+builder.Services.AddSingleton<TableClientFactory>();
 
 // CIAM (Entra External ID) support
 // If CiamTenantName is set, use the CIAM authority and issuer; else use regular Entra ID

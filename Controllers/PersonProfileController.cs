@@ -1,13 +1,28 @@
 using App_API.Models;
+using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
-using Azure.Identity;
 
 namespace App_API.Controllers
 {
     public class PersonProfileController : ControllerBase
     {
+        private readonly TableClient _peopleClient;
+        private readonly TableClient _personIndexClient;
+        private readonly TableClient _entriesClient;
+        private readonly TableClient _carsClient;
+        private readonly TableClient _leaderboardClient;
+
+        public PersonProfileController(TableClientFactory tableFactory)
+        {
+            _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
+            _personIndexClient = tableFactory.GetClient(TableNames.tblPersonEventIndex);
+            _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
+            _carsClient = tableFactory.GetClient(TableNames.tblCars);
+            _leaderboardClient = tableFactory.GetClient(TableNames.tblRallyLeaderboard);
+        }
+
         [HttpGet("/profiles/person")]
         [AllowAnonymous]
         public async Task<ActionResult> Get([FromQuery] string id)
@@ -15,14 +30,10 @@ namespace App_API.Controllers
             if (string.IsNullOrEmpty(id))
                 return BadRequest("id parameter is required");
 
-            var uri = Environment.GetEnvironmentVariable("azureStorageUri")!;
-            var cred = new DefaultAzureCredential();
-
             // Get person details
-            var peopleClient = new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblPeople);
             string firstName = "", surname = "", country = "", region = "";
             TableEntity personEntity = null;
-            await foreach (var p in peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{id}'", maxPerPage: 1))
+            await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{id}'", maxPerPage: 1))
             {
                 personEntity = p;
                 break;
@@ -39,10 +50,9 @@ namespace App_API.Controllers
             var flagCode = FlagHelper.ParseFlagCode(country, region);
 
             // Get person's events from index
-            var indexClient = new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblPersonEventIndex);
             var events = new List<object>();
 
-            await foreach (var idx in indexClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{id}'"))
+            await foreach (var idx in _personIndexClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{id}'"))
             {
                 var eventRowKey = idx.RowKey ?? "";
                 var role = idx.GetString("Role") ?? "";
@@ -50,11 +60,10 @@ namespace App_API.Controllers
                 var eventName = idx.GetString("EventName") ?? "";
 
                 // Get entry details for car info and partner
-                var entryClient = new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblEventEntries);
                 string carMake = "", carModel = "", carVrm = "", partnerName = "";
                 string rallyRowKey = "";
 
-                await foreach (var entry in entryClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{eventRowKey}'"))
+                await foreach (var entry in _entriesClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{eventRowKey}'"))
                 {
                     rallyRowKey = entry.PartitionKey ?? "";
                     carMake = entry.GetString("CarMake") ?? "";
@@ -67,8 +76,7 @@ namespace App_API.Controllers
                         var carRowKey = entry.GetString("CarRowKey") ?? "";
                         if (!string.IsNullOrEmpty(carRowKey))
                         {
-                            var carClient = new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblCars);
-                            await foreach (var car in carClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{carRowKey}'", maxPerPage: 1))
+                            await foreach (var car in _carsClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{carRowKey}'", maxPerPage: 1))
                             {
                                 carVrm = car.GetString("VRM") ?? "";
                                 break;
@@ -83,8 +91,7 @@ namespace App_API.Controllers
 
                     if (!string.IsNullOrEmpty(rallyRowKey))
                     {
-                        var leaderboardClient = new TableServiceClient(new Uri(uri), cred).GetTableClient(TableNames.tblRallyLeaderboard);
-                        await foreach (var lb in leaderboardClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{rallyRowKey}' and RowKey eq '{eventRowKey}'", maxPerPage: 1))
+                        await foreach (var lb in _leaderboardClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{rallyRowKey}' and RowKey eq '{eventRowKey}'", maxPerPage: 1))
                         {
                             status = lb.GetString("Status") ?? "";
                             overallPosition = lb.GetInt32("OverallPosition");
@@ -99,7 +106,7 @@ namespace App_API.Controllers
                         if (!string.IsNullOrEmpty(coDriverRowKey))
                         {
                             TableEntity coDriverEntity = null;
-                            await foreach (var p in peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{coDriverRowKey}'", maxPerPage: 1))
+                            await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{coDriverRowKey}'", maxPerPage: 1))
                             {
                                 coDriverEntity = p;
                                 break;
@@ -116,7 +123,7 @@ namespace App_API.Controllers
                         if (!string.IsNullOrEmpty(driverRowKey))
                         {
                             TableEntity driverEntity = null;
-                            await foreach (var p in peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{driverRowKey}'", maxPerPage: 1))
+                            await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{driverRowKey}'", maxPerPage: 1))
                             {
                                 driverEntity = p;
                                 break;

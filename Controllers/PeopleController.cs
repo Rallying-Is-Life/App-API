@@ -3,6 +3,7 @@ using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
+using RallyingIsLife.Common.Utilities;
 
 namespace App_API.Controllers
 {
@@ -24,10 +25,11 @@ namespace App_API.Controllers
         {
             var q = (type ?? role ?? "").ToLower(); // directory search enabled
             var filterRole = q.Contains("co") || q.Contains("codriver") ? "CoDriver" : "Driver";
+            FilterInputValidator.ValidateRole("filterRole", filterRole);
 
             // Group by personRowKey (PartitionKey) and count events
             var personEventCounts = new Dictionary<string, int>();
-            await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: $"Role eq '{filterRole}'"))
+            await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.Eq("Role", filterRole)))
             {
                 var personRowKey = e.PartitionKey;
                 if (personEventCounts.ContainsKey(personRowKey))
@@ -42,7 +44,8 @@ namespace App_API.Controllers
                 var personRowKey = kvp.Key;
                 var eventCount = kvp.Value;
                 string first = "", surname = "", country = "", region = "";
-                await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{personRowKey}'"))
+                FilterInputValidator.ValidateGuid("personRowKey", personRowKey);
+                await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(personRowKey)))
                 {
                     first = p["FirstName"]?.ToString() ?? "";
                     surname = p["Surname"]?.ToString() ?? "";

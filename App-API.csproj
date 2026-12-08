@@ -5,6 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>App_API</RootNamespace>
   </PropertyGroup>
+
+  <Import Project="..\Common\RallyingIsLife.Common\RallyingIsLife.Common.shproj" />
+
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />

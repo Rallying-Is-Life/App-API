@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using System.Collections.Generic;
 using System.Linq;
+using RallyingIsLife.Common.Utilities;
 
 namespace App_API.Controllers
 {
@@ -54,11 +55,10 @@ namespace App_API.Controllers
         [HttpGet("unseeded")]
         public async Task<IActionResult> GetUnseeded([FromQuery] string id)
         {
-            if (string.IsNullOrEmpty(id))
-                return BadRequest("id parameter is required");
+            FilterInputValidator.ValidateGuid("id", id);
 
             var entries = new List<object>();
-            await foreach (var entity in _entriesClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{id}'", maxPerPage: 200))
+            await foreach (var entity in _entriesClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(id), maxPerPage: 200))
             {
                 var driverName = entity.GetString("DriverName") ?? "";
                 var coDriverName = entity.GetString("CoDriverName") ?? "";
@@ -95,11 +95,10 @@ namespace App_API.Controllers
         [HttpGet("seeded")]
         public async Task<IActionResult> GetSeeded([FromQuery] string id)
         {
-            if (string.IsNullOrEmpty(id))
-                return BadRequest("id parameter is required");
+            FilterInputValidator.ValidateGuid("id", id);
 
             var entries = new List<object>();
-            await foreach (var entity in _entriesClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{id}'", maxPerPage: 200))
+            await foreach (var entity in _entriesClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(id), maxPerPage: 200))
             {
                 var driverName = entity.GetString("DriverName") ?? "";
                 var coDriverName = entity.GetString("CoDriverName") ?? "";

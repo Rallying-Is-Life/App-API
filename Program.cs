@@ -26,6 +26,7 @@ builder.Services.Configure<TableStorageOptions>(options =>
 
 // Register TableClientFactory as singleton (shared TableServiceClient + DefaultAzureCredential + retry/timeout)
 builder.Services.AddSingleton<TableClientFactory>();
+builder.Services.AddMemoryCache();
 
 // CIAM (Entra External ID) support
 // If CiamTenantName is set, use the CIAM authority and issuer; else use regular Entra ID

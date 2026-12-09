@@ -3,7 +3,7 @@ using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
-using RallyingIsLife.Common.Utilities;
+using App_API.Utilities;
 
 namespace App_API.Controllers
 {

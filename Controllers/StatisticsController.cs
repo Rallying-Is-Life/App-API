@@ -296,8 +296,8 @@ namespace App_API.Controllers
         {
             return new CategoryStats
             {
-                OverallWins = RankTop10(stats.OrderByDescending(s => s.OverallWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Surname).ThenBy(s => s.FirstName)),
-                ClassWins = RankTop10(stats.OrderByDescending(s => s.ClassWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Surname).ThenBy(s => s.FirstName))
+                OverallWins = RankTop10(stats.Where(s => s.OverallWins > 0).OrderByDescending(s => s.OverallWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "overall"),
+                ClassWins = RankTop10(stats.Where(s => s.ClassWins > 0).OrderByDescending(s => s.ClassWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "class")
             };
         }
 
@@ -305,8 +305,8 @@ namespace App_API.Controllers
         {
             return new CarCategoryStats
             {
-                OverallWins = RankTop10Cars(stats.OrderByDescending(s => s.OverallWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Make).ThenBy(s => s.Model)),
-                ClassWins = RankTop10Cars(stats.OrderByDescending(s => s.ClassWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Make).ThenBy(s => s.Model))
+                OverallWins = RankTop10Cars(stats.Where(s => s.OverallWins > 0).OrderByDescending(s => s.OverallWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Make).ThenBy(s => s.Model), "overall"),
+                ClassWins = RankTop10Cars(stats.Where(s => s.ClassWins > 0).OrderByDescending(s => s.ClassWins).ThenBy(s => s.Starts).ThenByDescending(s => s.LastWinYear).ThenBy(s => s.Make).ThenBy(s => s.Model), "class")
             };
         }
 
@@ -317,9 +317,9 @@ namespace App_API.Controllers
         {
             return new WoodenSpoonsStats
             {
-                Drivers = RankTop10(drivers.OrderByDescending(s => s.Retirements).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName)),
-                CoDrivers = RankTop10(coDrivers.OrderByDescending(s => s.Retirements).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName)),
-                Cars = RankTop10Cars(cars.OrderByDescending(s => s.Retirements).ThenBy(s => s.Starts).ThenBy(s => s.Make).ThenBy(s => s.Model))
+                Drivers = RankTop10(drivers.Where(s => s.Retirements > 0).OrderByDescending(s => s.Retirements).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "retirements"),
+                CoDrivers = RankTop10(coDrivers.Where(s => s.Retirements > 0).OrderByDescending(s => s.Retirements).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "retirements"),
+                Cars = RankTop10Cars(cars.Where(s => s.Retirements > 0).OrderByDescending(s => s.Retirements).ThenBy(s => s.Starts).ThenBy(s => s.Make).ThenBy(s => s.Model), "retirements")
             };
         }
 
@@ -330,13 +330,13 @@ namespace App_API.Controllers
         {
             return new BogeyTimesStats
             {
-                Drivers = RankTop10(drivers.OrderByDescending(s => s.BogeyHits).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName)),
-                CoDrivers = RankTop10(coDrivers.OrderByDescending(s => s.BogeyHits).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName)),
-                Cars = RankTop10Cars(cars.OrderByDescending(s => s.BogeyHits).ThenBy(s => s.Starts).ThenBy(s => s.Make).ThenBy(s => s.Model))
+                Drivers = RankTop10(drivers.Where(s => s.BogeyHits > 0).OrderByDescending(s => s.BogeyHits).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "bogey"),
+                CoDrivers = RankTop10(coDrivers.Where(s => s.BogeyHits > 0).OrderByDescending(s => s.BogeyHits).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "bogey"),
+                Cars = RankTop10Cars(cars.Where(s => s.BogeyHits > 0).OrderByDescending(s => s.BogeyHits).ThenBy(s => s.Starts).ThenBy(s => s.Make).ThenBy(s => s.Model), "bogey")
             };
         }
 
-        private static List<RankedPerson> RankTop10(IOrderedEnumerable<PersonAggregator> ordered)
+        private static List<RankedPerson> RankTop10(IOrderedEnumerable<PersonAggregator> ordered, string category)
         {
             return ordered
                 .Take(10)
@@ -347,14 +347,28 @@ namespace App_API.Controllers
                     FirstName = s.FirstName,
                     Surname = s.Surname,
                     FlagCode = s.FlagCode,
-                    Value = GetPrimaryValue(s),
+                    Value = category switch
+                    {
+                        "overall" => s.OverallWins,
+                        "class" => s.ClassWins,
+                        "retirements" => s.Retirements,
+                        "bogey" => s.BogeyHits,
+                        _ => 0
+                    },
                     Starts = s.Starts,
-                    WinRate = s.Starts > 0 ? Math.Round((double)GetPrimaryValue(s) / s.Starts, 3) : 0
+                    WinRate = s.Starts > 0 ? Math.Round((double)(category switch
+                    {
+                        "overall" => s.OverallWins,
+                        "class" => s.ClassWins,
+                        "retirements" => s.Retirements,
+                        "bogey" => s.BogeyHits,
+                        _ => 0
+                    }) / s.Starts, 3) : 0
                 })
                 .ToList();
         }
 
-        private static List<RankedCar> RankTop10Cars(IOrderedEnumerable<CarAggregator> ordered)
+        private static List<RankedCar> RankTop10Cars(IOrderedEnumerable<CarAggregator> ordered, string category)
         {
             return ordered
                 .Take(10)
@@ -364,15 +378,28 @@ namespace App_API.Controllers
                     VRM = s.VRM,
                     Make = s.Make,
                     Model = s.Model,
-                    Value = GetPrimaryValue(s),
+                    Value = category switch
+                    {
+                        "overall" => s.OverallWins,
+                        "class" => s.ClassWins,
+                        "retirements" => s.Retirements,
+                        "bogey" => s.BogeyHits,
+                        _ => 0
+                    },
                     Starts = s.Starts,
-                    WinRate = s.Starts > 0 ? Math.Round((double)GetPrimaryValue(s) / s.Starts, 3) : 0
+                    WinRate = s.Starts > 0 ? Math.Round((double)(category switch
+                    {
+                        "overall" => s.OverallWins,
+                        "class" => s.ClassWins,
+                        "retirements" => s.Retirements,
+                        "bogey" => s.BogeyHits,
+                        _ => 0
+                    }) / s.Starts, 3) : 0
                 })
                 .ToList();
         }
 
-        private static int GetPrimaryValue(PersonAggregator s) => s.OverallWins > 0 ? s.OverallWins : s.ClassWins > 0 ? s.ClassWins : s.Retirements > 0 ? s.Retirements : s.BogeyHits;
-        private static int GetPrimaryValue(CarAggregator s) => s.OverallWins > 0 ? s.OverallWins : s.ClassWins > 0 ? s.ClassWins : s.Retirements > 0 ? s.Retirements : s.BogeyHits;
+        // REMOVED: GetPrimaryValue method - no longer needed
 
         // Helper classes for aggregation
         private class PersonAggregator

@@ -1,26 +1,34 @@
 using App_API.Models;
+using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
-using Azure.Identity;
 
 namespace App_API.Controllers
 {
     public class CarProfileController : ControllerBase
     {
+        private readonly TableClient _carClient;
+        private readonly TableClient _carIndexClient;
+        private readonly TableClient _entriesClient;
+
+        public CarProfileController(TableClientFactory tableFactory)
+        {
+            _carClient = tableFactory.GetClient(TableNames.tblCars);
+            _carIndexClient = tableFactory.GetClient(TableNames.tblCarEventIndex);
+            _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
+        }
+
         [HttpGet("/profiles/car")]
         [AllowAnonymous]
         public async Task<ActionResult> Get(string id)
         {
-            var carClient = new TableClient(new Uri(Environment.GetEnvironmentVariable("azureStorageUri")), TableNames.tblCars, new DefaultAzureCredential());
-            var car = await carClient.GetEntityAsync<CarTableEntity>("car", id);
+            var car = await _carClient.GetEntityAsync<CarTableEntity>("car", id);
             if (car.Value == null) return NotFound();
 
-            var indexClient = new TableClient(new Uri(Environment.GetEnvironmentVariable("azureStorageUri")), TableNames.tblCarEventIndex, new DefaultAzureCredential());
             var idxList = new List<CarEventIndex>();
-            await foreach (var idx in indexClient.QueryAsync<CarEventIndex>(filter: $"PartitionKey eq '{id}'")) { idxList.Add(idx); }
+            await foreach (var idx in _carIndexClient.QueryAsync<CarEventIndex>(filter: $"PartitionKey eq '{id}'")) { idxList.Add(idx); }
 
-            var eventClient = new TableClient(new Uri(Environment.GetEnvironmentVariable("azureStorageUri")), TableNames.tblEventEntries, new DefaultAzureCredential());
             var rallies = new List<object>();
             foreach (var e in idxList.OrderBy(x => x.EventDate))
             {
@@ -28,8 +36,11 @@ namespace App_API.Controllers
                 string entrantId = e.EventRowKey; // tblEventEntries.RowKey == leaderboard entrantId
                 try
                 {
-                    var entryQuery = eventClient.Query<TableEntity>(filter: $"RowKey eq '{e.EventRowKey}'");
-                    foreach (var ent in entryQuery) { rallyRowKey = ent.PartitionKey ?? e.RowKey; break; }
+                    await foreach (var ent in _entriesClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{e.EventRowKey}'"))
+                    {
+                        rallyRowKey = ent.PartitionKey ?? e.RowKey;
+                        break;
+                    }
                 }
                 catch { }
                 rallies.Add(new

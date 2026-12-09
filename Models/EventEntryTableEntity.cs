@@ -13,6 +13,7 @@ public class EventEntryTableEntity : TableEntityBase
     public string CarMake { get; set; } = string.Empty;
     public string CarModel { get; set; } = string.Empty;
     public string VRM { get; set; } = string.Empty;
+    public string CarRowKey { get; set; } = string.Empty;
     public string RaceNumber { get; set; } = string.Empty;
     public string RaceClass { get; set; } = string.Empty;
     public int? StartingOrder { get; set; }

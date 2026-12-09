@@ -264,9 +264,15 @@ namespace App_API.Controllers
                         {
                             VRM = entry.VRM,
                             Make = entry.CarMake,
-                            Model = entry.CarModel
+                            Model = entry.CarModel,
+                            CarRowKey = entry.CarRowKey
                         };
                         carStats[entry.VRM] = agg;
+                    }
+                    // Update CarRowKey if we have a better one (first non-empty wins)
+                    if (string.IsNullOrEmpty(agg.CarRowKey) && !string.IsNullOrEmpty(entry.CarRowKey))
+                    {
+                        agg.CarRowKey = entry.CarRowKey;
                     }
                     agg.Starts++;
                     if (lb.OverallPosition == 1) agg.OverallWins++;
@@ -378,6 +384,7 @@ namespace App_API.Controllers
                     VRM = s.VRM,
                     Make = s.Make,
                     Model = s.Model,
+                    CarRowKey = s.CarRowKey,
                     Value = category switch
                     {
                         "overall" => s.OverallWins,
@@ -421,6 +428,7 @@ namespace App_API.Controllers
             public string VRM { get; set; } = "";
             public string Make { get; set; } = "";
             public string Model { get; set; } = "";
+            public string CarRowKey { get; set; } = "";
             public int Starts { get; set; }
             public int OverallWins { get; set; }
             public int ClassWins { get; set; }
@@ -484,6 +492,7 @@ namespace App_API.Controllers
             public string VRM { get; set; } = "";
             public string Make { get; set; } = "";
             public string Model { get; set; } = "";
+            public string CarRowKey { get; set; } = "";
             public int Value { get; set; }
             public int Starts { get; set; }
             public double WinRate { get; set; }

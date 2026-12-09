@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using System.Text.Json;
 using System.Xml;
-using RallyingIsLife.Common.Utilities;
+using App_API.Utilities;
 
 namespace App_API.Controllers
 {

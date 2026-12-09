@@ -178,6 +178,8 @@ namespace App_API.Controllers
                         driverStats[entry.DriverPersonRowKey] = agg;
                     }
                     agg.Starts++;
+                    agg.EventsEntered++;
+                    if (lb.Status == "Finished") agg.EventsFinished++;
                     if (lb.OverallPosition == 1) agg.OverallWins++;
                     if (lb.ClassPosition == 1) agg.ClassWins++;
                     if (lb.Status != "Finished") agg.Retirements++;
@@ -201,6 +203,8 @@ namespace App_API.Controllers
                         driverStats[nameKey] = agg;
                     }
                     agg.Starts++;
+                    agg.EventsEntered++;
+                    if (lb.Status == "Finished") agg.EventsFinished++;
                     if (lb.OverallPosition == 1) agg.OverallWins++;
                     if (lb.ClassPosition == 1) agg.ClassWins++;
                     if (lb.Status != "Finished") agg.Retirements++;
@@ -225,6 +229,8 @@ namespace App_API.Controllers
                         coDriverStats[entry.CoDriverPersonRowKey] = agg;
                     }
                     agg.Starts++;
+                    agg.EventsEntered++;
+                    if (lb.Status == "Finished") agg.EventsFinished++;
                     if (lb.OverallPosition == 1) agg.OverallWins++;
                     if (lb.ClassPosition == 1) agg.ClassWins++;
                     if (lb.Status != "Finished") agg.Retirements++;
@@ -247,6 +253,8 @@ namespace App_API.Controllers
                         coDriverStats[nameKey] = agg;
                     }
                     agg.Starts++;
+                    agg.EventsEntered++;
+                    if (lb.Status == "Finished") agg.EventsFinished++;
                     if (lb.OverallPosition == 1) agg.OverallWins++;
                     if (lb.ClassPosition == 1) agg.ClassWins++;
                     if (lb.Status != "Finished") agg.Retirements++;
@@ -275,6 +283,8 @@ namespace App_API.Controllers
                         agg.CarRowKey = entry.CarRowKey;
                     }
                     agg.Starts++;
+                    agg.EventsEntered++;
+                    if (lb.Status == "Finished") agg.EventsFinished++;
                     if (lb.OverallPosition == 1) agg.OverallWins++;
                     if (lb.ClassPosition == 1) agg.ClassWins++;
                     if (lb.Status != "Finished") agg.Retirements++;
@@ -291,6 +301,8 @@ namespace App_API.Controllers
                 Cars = BuildCarCategoryStats(carStats.Values),
                 WoodenSpoons = BuildWoodenSpoons(driverStats.Values, coDriverStats.Values, carStats.Values),
                 BogeyTimes = BuildBogeyTimes(driverStats.Values, coDriverStats.Values, carStats.Values),
+                EventsEntered = BuildEventsEntered(driverStats.Values, coDriverStats.Values, carStats.Values),
+                EventsFinished = BuildEventsFinished(driverStats.Values, coDriverStats.Values, carStats.Values),
                 GeneratedAt = DateTimeOffset.UtcNow
             };
 
@@ -342,6 +354,32 @@ namespace App_API.Controllers
             };
         }
 
+        private static EventsEnteredStats BuildEventsEntered(
+            IEnumerable<PersonAggregator> drivers,
+            IEnumerable<PersonAggregator> coDrivers,
+            IEnumerable<CarAggregator> cars)
+        {
+            return new EventsEnteredStats
+            {
+                Drivers = RankTop10(drivers.Where(s => s.EventsEntered > 0).OrderByDescending(s => s.EventsEntered).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "events-entered"),
+                CoDrivers = RankTop10(coDrivers.Where(s => s.EventsEntered > 0).OrderByDescending(s => s.EventsEntered).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "events-entered"),
+                Cars = RankTop10Cars(cars.Where(s => s.EventsEntered > 0).OrderByDescending(s => s.EventsEntered).ThenBy(s => s.Starts).ThenBy(s => s.Make).ThenBy(s => s.Model), "events-entered")
+            };
+        }
+
+        private static EventsFinishedStats BuildEventsFinished(
+            IEnumerable<PersonAggregator> drivers,
+            IEnumerable<PersonAggregator> coDrivers,
+            IEnumerable<CarAggregator> cars)
+        {
+            return new EventsFinishedStats
+            {
+                Drivers = RankTop10(drivers.Where(s => s.EventsFinished > 0).OrderByDescending(s => s.EventsFinished).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "events-finished"),
+                CoDrivers = RankTop10(coDrivers.Where(s => s.EventsFinished > 0).OrderByDescending(s => s.EventsFinished).ThenBy(s => s.Starts).ThenBy(s => s.Surname).ThenBy(s => s.FirstName), "events-finished"),
+                Cars = RankTop10Cars(cars.Where(s => s.EventsFinished > 0).OrderByDescending(s => s.EventsFinished).ThenBy(s => s.Starts).ThenBy(s => s.Make).ThenBy(s => s.Model), "events-finished")
+            };
+        }
+
         private static List<RankedPerson> RankTop10(IOrderedEnumerable<PersonAggregator> ordered, string category)
         {
             return ordered
@@ -359,6 +397,8 @@ namespace App_API.Controllers
                         "class" => s.ClassWins,
                         "retirements" => s.Retirements,
                         "bogey" => s.BogeyHits,
+                        "events-entered" => s.EventsEntered,
+                        "events-finished" => s.EventsFinished,
                         _ => 0
                     },
                     Starts = s.Starts,
@@ -368,6 +408,8 @@ namespace App_API.Controllers
                         "class" => s.ClassWins,
                         "retirements" => s.Retirements,
                         "bogey" => s.BogeyHits,
+                        "events-entered" => s.EventsEntered,
+                        "events-finished" => s.EventsFinished,
                         _ => 0
                     }) / s.Starts, 3) : 0
                 })
@@ -391,6 +433,8 @@ namespace App_API.Controllers
                         "class" => s.ClassWins,
                         "retirements" => s.Retirements,
                         "bogey" => s.BogeyHits,
+                        "events-entered" => s.EventsEntered,
+                        "events-finished" => s.EventsFinished,
                         _ => 0
                     },
                     Starts = s.Starts,
@@ -400,6 +444,8 @@ namespace App_API.Controllers
                         "class" => s.ClassWins,
                         "retirements" => s.Retirements,
                         "bogey" => s.BogeyHits,
+                        "events-entered" => s.EventsEntered,
+                        "events-finished" => s.EventsFinished,
                         _ => 0
                     }) / s.Starts, 3) : 0
                 })
@@ -420,6 +466,8 @@ namespace App_API.Controllers
             public int ClassWins { get; set; }
             public int Retirements { get; set; }
             public int BogeyHits { get; set; }
+            public int EventsEntered { get; set; }
+            public int EventsFinished { get; set; }
             public int LastWinYear { get; set; } // Not tracked yet, could be added
         }
 
@@ -434,6 +482,8 @@ namespace App_API.Controllers
             public int ClassWins { get; set; }
             public int Retirements { get; set; }
             public int BogeyHits { get; set; }
+            public int EventsEntered { get; set; }
+            public int EventsFinished { get; set; }
             public int LastWinYear { get; set; }
         }
 
@@ -445,6 +495,8 @@ namespace App_API.Controllers
             public CarCategoryStats Cars { get; set; } = new();
             public WoodenSpoonsStats WoodenSpoons { get; set; } = new();
             public BogeyTimesStats BogeyTimes { get; set; } = new();
+            public EventsEnteredStats EventsEntered { get; set; } = new();
+            public EventsFinishedStats EventsFinished { get; set; } = new();
             public DateTimeOffset GeneratedAt { get; set; }
         }
 
@@ -468,6 +520,20 @@ namespace App_API.Controllers
         }
 
         public class BogeyTimesStats
+        {
+            public List<RankedPerson> Drivers { get; set; } = new();
+            public List<RankedPerson> CoDrivers { get; set; } = new();
+            public List<RankedCar> Cars { get; set; } = new();
+        }
+
+        public class EventsEnteredStats
+        {
+            public List<RankedPerson> Drivers { get; set; } = new();
+            public List<RankedPerson> CoDrivers { get; set; } = new();
+            public List<RankedCar> Cars { get; set; } = new();
+        }
+
+        public class EventsFinishedStats
         {
             public List<RankedPerson> Drivers { get; set; } = new();
             public List<RankedPerson> CoDrivers { get; set; } = new();

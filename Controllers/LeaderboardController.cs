@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using System.Text.Json;
 using System.Xml;
+using RallyingIsLife.Common.Utilities;
 
 namespace App_API.Controllers
 {
@@ -58,7 +59,12 @@ namespace App_API.Controllers
 
             try
             {
-                var filter = $"FirstName eq '{firstName}' and Surname eq '{surname}'";
+                FilterInputValidator.ValidateName("firstName", firstName);
+                FilterInputValidator.ValidateName("surname", surname);
+                var filter = ODataFilter.And(
+                    ODataFilter.Eq("FirstName", firstName),
+                    ODataFilter.Eq("Surname", surname)
+                );
                 await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter, maxPerPage: 5))
                 {
                     var country = entity.GetString("Country") ?? string.Empty;
@@ -95,12 +101,12 @@ namespace App_API.Controllers
         [HttpGet]
         public async Task<IActionResult> GetLeaderboard([FromQuery] string id, [FromQuery] string? classId)
         {
-            if (string.IsNullOrEmpty(id))
-                return BadRequest("id parameter is required");
+            FilterInputValidator.ValidateGuid("id", id);
+            FilterInputValidator.ValidateClassId("classId", classId);
 
-            var filter = $"PartitionKey eq '{id}'";
+            var filter = ODataFilter.PartitionKeyEq(id);
             if (!string.IsNullOrEmpty(classId))
-                filter += $" and ClassId eq '{classId}'";
+                filter = ODataFilter.And(filter, ODataFilter.Eq("ClassId", classId));
 
             var leaderboard = new List<RallyLeaderboardEntity>();
             await foreach (var entity in _leaderboardClient.QueryAsync<RallyLeaderboardEntity>(filter: filter, maxPerPage: 200))
@@ -207,11 +213,15 @@ namespace App_API.Controllers
         [HttpGet("entrant")]
         public async Task<IActionResult> GetEntrantDetail([FromQuery] string id, [FromQuery] string entrantId)
         {
-            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(entrantId))
-                return BadRequest("id and entrantId parameters are required");
+            FilterInputValidator.ValidateGuid("id", id);
+            FilterInputValidator.ValidateGuid("entrantId", entrantId);
 
             // Get stage results for this entrant (RowKey = {entrantId}_{stageSequence:D3}_{type})
-            var filter = $"PartitionKey eq '{id}' and RowKey ge '{entrantId}_' and RowKey lt '{entrantId}~'";
+            var filter = ODataFilter.And(
+                ODataFilter.PartitionKeyEq(id),
+                ODataFilter.Ge("RowKey", entrantId + "_"),
+                ODataFilter.Lt("RowKey", entrantId + "~")
+            );
             var stageResults = new List<StageResultEntity>();
             await foreach (var entity in _stageResultsClient.QueryAsync<StageResultEntity>(filter: filter, maxPerPage: 200))
             {
@@ -223,7 +233,7 @@ namespace App_API.Controllers
 
             // Get rally stages for stage names
             var stagesDict = new Dictionary<int, (string StageName, string StageType, double? BogeyTimeSeconds, double? MaxTimeSeconds)>();
-            await foreach (var entity in _rallyStagesClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{id}'", maxPerPage: 200))
+            await foreach (var entity in _rallyStagesClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(id), maxPerPage: 200))
             {
                 var seq = entity.GetInt32("StageNumber") ?? 0;
                 var name = entity.GetString("StageName") ?? string.Empty;
@@ -268,7 +278,7 @@ namespace App_API.Controllers
             {
                 // Get all stage results for this stage - query all and filter by StageSequenceInt in memory
                 // (StageSequence in table may not be zero-padded, so D3 format may not match)
-                var stageFilter = $"PartitionKey eq '{id}'";
+                var stageFilter = ODataFilter.PartitionKeyEq(id);
                 var allStageResults = new List<StageResultEntity>();
                 await foreach (var entity in _stageResultsClient.QueryAsync<StageResultEntity>(filter: stageFilter, maxPerPage: 200))
                 {
@@ -394,7 +404,8 @@ namespace App_API.Controllers
                     driverNat = entry.DriverNat;
                 else if (!string.IsNullOrEmpty(entry.DriverPersonRowKey))
                 {
-                    await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{entry.DriverPersonRowKey}'"))
+                    FilterInputValidator.ValidateGuid("DriverPersonRowKey", entry.DriverPersonRowKey);
+                    await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(entry.DriverPersonRowKey)))
                     {
                         driverNat = person.GetString("Country") ?? string.Empty;
                         break;
@@ -404,7 +415,8 @@ namespace App_API.Controllers
                     coDriverNat = entry.CoDriverNat;
                 else if (!string.IsNullOrEmpty(entry.CoDriverPersonRowKey))
                 {
-                    await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{entry.CoDriverPersonRowKey}'"))
+                    FilterInputValidator.ValidateGuid("CoDriverPersonRowKey", entry.CoDriverPersonRowKey);
+                    await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(entry.CoDriverPersonRowKey)))
                     {
                         coDriverNat = person.GetString("Country") ?? string.Empty;
                         break;
@@ -430,13 +442,14 @@ namespace App_API.Controllers
         [HttpGet("stage")]
         public async Task<IActionResult> GetStageResults([FromQuery] string id, [FromQuery] int stageSeq, [FromQuery] string? classId)
         {
-            if (string.IsNullOrEmpty(id))
-                return BadRequest("id parameter is required");
+            FilterInputValidator.ValidateGuid("id", id);
+            FilterInputValidator.ValidateNonNegativeInt("stageSeq", stageSeq.ToString());
+            FilterInputValidator.ValidateClassId("classId", classId);
 
             // Get stage name/type from tblRallyStages
             string stageName = string.Empty;
             string stageType = string.Empty;
-            await foreach (var entity in _rallyStagesClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{id}' and StageNumber eq {stageSeq}", maxPerPage: 1))
+            await foreach (var entity in _rallyStagesClient.QueryAsync<TableEntity>(filter: ODataFilter.And(ODataFilter.PartitionKeyEq(id), ODataFilter.Eq("StageNumber", stageSeq.ToString())), maxPerPage: 1))
             {
                 stageName = entity.GetString("StageName") ?? string.Empty;
                 stageType = entity.GetString("StageType") ?? string.Empty;
@@ -445,7 +458,7 @@ namespace App_API.Controllers
 
             // Get stage results for competitive stages - query all and filter by StageSequenceInt in memory
             // (StageSequence in table may not be zero-padded, so D3 format may not match)
-            var filter = $"PartitionKey eq '{id}'";
+            var filter = ODataFilter.PartitionKeyEq(id);
             var stageResults = new List<StageResultEntity>();
             await foreach (var entity in _stageResultsClient.QueryAsync<StageResultEntity>(filter: filter, maxPerPage: 200))
             {
@@ -563,10 +576,13 @@ namespace App_API.Controllers
         [HttpGet("retirements")]
         public async Task<IActionResult> GetRetirements([FromQuery] string id, [FromQuery] string? classId)
         {
-            if (string.IsNullOrEmpty(id))
-                return BadRequest("id parameter is required");
+            FilterInputValidator.ValidateGuid("id", id);
+            FilterInputValidator.ValidateClassId("classId", classId);
 
-            var filter = $"PartitionKey eq '{id}' and Status ne 'Finished'";
+            var filter = ODataFilter.And(
+                ODataFilter.PartitionKeyEq(id),
+                ODataFilter.Ne("Status", "Finished")
+            );
             var leaderboard = new List<RallyLeaderboardEntity>();
             await foreach (var entity in _leaderboardClient.QueryAsync<RallyLeaderboardEntity>(filter: filter, maxPerPage: 200))
             {

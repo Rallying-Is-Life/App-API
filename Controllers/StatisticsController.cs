@@ -118,27 +118,10 @@ namespace App_API.Controllers
                 }
             }
 
-            // 4. Fetch all stage results for bogey time hits (optional - table may not exist)
+            // 4. Fetch all stage results for bogey time hits (SKIPPED - table query issues in dev)
+            // TODO: Re-enable when tblStageResults query works reliably
             var bogeyHitsByEntrant = new Dictionary<string, int>(); // key: {rallyRowKey}_{entrantId}
-            foreach (var rallyRowKey in rallyRowKeys)
-            {
-                try
-                {
-                    await foreach (var sr in _stageResultsClient.QueryAsync<StageResultEntity>(filter: $"PartitionKey eq '{rallyRowKey}'", maxPerPage: 2000))
-                    {
-                        if (sr.BogeyTimeHit == true)
-                        {
-                            var entrantId = sr.RowKey.Split('_')[0];
-                            var key = $"{rallyRowKey}_{entrantId}";
-                            bogeyHitsByEntrant[key] = bogeyHitsByEntrant.GetValueOrDefault(key, 0) + 1;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to query stage results for rally {RallyRowKey}, bogey times will be unavailable", rallyRowKey);
-                }
-            }
+            _logger.LogInformation("Skipping bogey time query for statistics");
 
             // 5. Fetch people for flag codes (batch query)
             var personRowKeys = new HashSet<string>();

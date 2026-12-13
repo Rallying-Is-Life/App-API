@@ -3,6 +3,7 @@ using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
+using System.Linq;
 
 namespace App_API.Controllers
 {
@@ -30,24 +31,63 @@ namespace App_API.Controllers
 
         [HttpGet("/rallies")]
         [AllowAnonymous]
-        public async Task<ActionResult<List<RallyListItem>>> Get(int page = 1, int size = 20)
+        public async Task<ActionResult> Get(
+            int page = 1,
+            int pageSize = 20,
+            string? q = null,
+            bool countOnly = false)
         {
+            // Validate pagination parameters
+            if (page < 1) page = 1;
+            if (pageSize < 1) pageSize = 1;
+            if (pageSize > 100) pageSize = 100;
+
+            // Validate search query if provided
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                if (q.Length > 100)
+                    throw new ArgumentException("Search query must be ≤ 100 characters", nameof(q));
+                if (!System.Text.RegularExpressions.Regex.IsMatch(q, @"^[\p{L}\p{N}\s\-']+$"))
+                    throw new ArgumentException("Search query contains invalid characters", nameof(q));
+            }
+
             var list = new List<RallyTableEntity>();
             await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 100)) { list.Add(r); }
-            return list.OrderByDescending(r => r.EventDate)
-                       .Skip((page - 1) * size).Take(size)
-                       .Select(r => new RallyListItem
-                       {
-                           Year = r.Year,
-                           EventName = r.EventName,
-                           RowKey = r.RowKey,
-                           CompetitiveDistanceKm = r.CompetitiveDistanceKm,
-                           DistanceUnit = r.DistanceUnit ?? "km",
-                           Country = r.Country,
-                           Region = r.Region,
-                           FlagCode = r.FlagCode
-                       })
-                       .ToList();
+
+            // Apply search filter
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var qq = q.ToLower();
+                list = list.Where(r =>
+                    (r.EventName ?? "").ToLower().Contains(qq) ||
+                    (r.Country ?? "").ToLower().Contains(qq) ||
+                    (r.Region ?? "").ToLower().Contains(qq)
+                ).ToList();
+            }
+
+            var orderedList = list.OrderByDescending(r => r.EventDate).ToList();
+            var totalCount = orderedList.Count;
+
+            if (countOnly)
+                return Ok(new { count = totalCount });
+
+            var pagedItems = orderedList
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .Select(r => new RallyListItem
+                {
+                    Year = r.Year,
+                    EventName = r.EventName,
+                    RowKey = r.RowKey,
+                    CompetitiveDistanceKm = r.CompetitiveDistanceKm,
+                    DistanceUnit = r.DistanceUnit ?? "km",
+                    Country = r.Country,
+                    Region = r.Region,
+                    FlagCode = r.FlagCode
+                })
+                .ToList();
+
+            return Ok(new { count = totalCount, items = pagedItems });
         }
     }
 }

@@ -18,11 +18,51 @@ namespace App_API.Controllers
 
         [HttpGet("/rescue")]
         [AllowAnonymous]
-        public async Task<ActionResult<List<TableEntity>>> Get(int page = 1)
+        public async Task<ActionResult> Get(
+            int page = 1,
+            int pageSize = 20,
+            string? q = null,
+            bool countOnly = false)
         {
+            // Validate pagination parameters
+            if (page < 1) page = 1;
+            if (pageSize < 1) pageSize = 1;
+            if (pageSize > 100) pageSize = 100;
+
+            // Validate search query if provided
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                if (q.Length > 100)
+                    throw new ArgumentException("Search query must be ≤ 100 characters", nameof(q));
+                if (!System.Text.RegularExpressions.Regex.IsMatch(q, @"^[\p{L}\p{N}\s\-']+$"))
+                    throw new ArgumentException("Search query contains invalid characters", nameof(q));
+            }
+
             var list = new List<TableEntity>();
             await foreach (TableEntity r in _rescueClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'rescueUnit'")) { list.Add(r); }
-            return list.OrderBy(x => x.RowKey ?? x.PartitionKey).Skip((page - 1) * 20).Take(20).ToList();
+
+            // Apply search filter on Name (RowKey) and any other fields
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var qq = q.ToLower();
+                list = list.Where(r =>
+                    (r.RowKey ?? "").ToLower().Contains(qq) ||
+                    (r["Name"]?.ToString() ?? "").ToLower().Contains(qq)
+                ).ToList();
+            }
+
+            list = list.OrderBy(x => x.RowKey ?? x.PartitionKey).ToList();
+            var totalCount = list.Count;
+
+            if (countOnly)
+                return Ok(new { count = totalCount });
+
+            var pagedItems = list
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToList();
+
+            return Ok(new { count = totalCount, items = pagedItems });
         }
     }
 }

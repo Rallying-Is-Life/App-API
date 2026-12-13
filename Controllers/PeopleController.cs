@@ -21,11 +21,32 @@ namespace App_API.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> Get([FromQuery] string type = null, [FromQuery] string role = null)
+        public async Task<IActionResult> Get(
+            [FromQuery] string? type = null,
+            [FromQuery] string? role = null,
+            [FromQuery] int page = 1,
+            [FromQuery] int pageSize = 20,
+            [FromQuery] string? q = null,
+            [FromQuery] bool countOnly = false)
         {
-            var q = (type ?? role ?? "").ToLower(); // directory search enabled
-            var filterRole = q.Contains("co") || q.Contains("codriver") ? "CoDriver" : "Driver";
+            // Validate pagination parameters
+            if (page < 1) page = 1;
+            if (pageSize < 1) pageSize = 1;
+            if (pageSize > 100) pageSize = 100;
+
+            var typeOrRole = (type ?? role ?? "").ToLower(); // directory search enabled
+            var filterRole = typeOrRole.Contains("co") || typeOrRole.Contains("codriver") ? "CoDriver" : "Driver";
             FilterInputValidator.ValidateRole("filterRole", filterRole);
+
+            // Validate search query if provided
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                if (q.Length > 100)
+                    throw new ArgumentException("Search query must be ≤ 100 characters", nameof(q));
+                // Allow letters, numbers, spaces, hyphens, apostrophes for name search
+                if (!System.Text.RegularExpressions.Regex.IsMatch(q, @"^[\p{L}\p{N}\s\-']+$"))
+                    throw new ArgumentException("Search query contains invalid characters", nameof(q));
+            }
 
             // Group by personRowKey (PartitionKey) and count events
             var personEventCounts = new Dictionary<string, int>();
@@ -38,6 +59,7 @@ namespace App_API.Controllers
                     personEventCounts[personRowKey] = 1;
             }
 
+            // Build list of people with details
             var people = new List<object>();
             foreach (var kvp in personEventCounts)
             {
@@ -52,11 +74,34 @@ namespace App_API.Controllers
                     country = p["Country"]?.ToString() ?? "";
                     region = p["Region"]?.ToString() ?? "";
                 }
+
+                // Apply search filter if provided
+                if (!string.IsNullOrWhiteSpace(q))
+                {
+                    var qq = q.ToLower();
+                    var matches = (first ?? "").ToLower().Contains(qq)
+                               || (surname ?? "").ToLower().Contains(qq)
+                               || (country ?? "").ToLower().Contains(qq)
+                               || (region ?? "").ToLower().Contains(qq);
+                    if (!matches) continue;
+                }
+
                 string flagCode = FlagHelper.ParseFlagCode(country, region);
                 people.Add(new { personRowKey, firstName = first, surname, country = country, region = region, role = filterRole, eventCount = eventCount, flagCode = flagCode });
             }
 
-            return Ok(new { query = type ?? role, filterRole, count = people.Count, items = people });
+            var totalCount = people.Count;
+
+            if (countOnly)
+                return Ok(new { count = totalCount });
+
+            // Apply paging
+            var pagedItems = people
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToList();
+
+            return Ok(new { count = totalCount, items = pagedItems });
         }
     }
 }

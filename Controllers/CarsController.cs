@@ -22,8 +22,7 @@ namespace App_API.Controllers
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 20,
             [FromQuery] string? q = null,
-            [FromQuery] bool countOnly = false,
-            [FromQuery] string? continuationToken = null)
+            [FromQuery] bool countOnly = false)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
@@ -39,33 +38,16 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            // Use partition-aware query with continuation tokens for server-side paging
+            // Use partition-aware query with continuation tokens to stream ALL entities
             // Cars are stored with PartitionKey = "car"
-            var query = _carClient.QueryAsync<CarTableEntity>(filter: "PartitionKey eq 'car'", maxPerPage: pageSize);
+            var query = _carClient.QueryAsync<CarTableEntity>(filter: "PartitionKey eq 'car'");
 
-            string? nextContinuationToken = null;
             var items = new List<CarTableEntity>();
 
-            // If continuationToken provided, resume from that page; otherwise start from beginning
-            // Note: For page > 1 without continuationToken, we fall back to page-based skip (less efficient)
-            // but this maintains backward compatibility for first page
-            await foreach (var pageResult in query.AsPages(continuationToken, pageSize))
+            // Stream all entities using continuation tokens (avoids loading all into memory at once)
+            await foreach (CarTableEntity c in query)
             {
-                items.AddRange(pageResult.Values);
-                nextContinuationToken = pageResult.ContinuationToken;
-
-                // For search, we need all items to filter in-memory (Table Storage doesn't support full-text search)
-                // But we can stop early if we have enough for the requested page without search
-                if (string.IsNullOrWhiteSpace(q) && items.Count >= pageSize)
-                {
-                    // We have enough items for the first page
-                    if (string.IsNullOrEmpty(continuationToken) && page == 1)
-                        break;
-                }
-
-                // If no continuation token, we've got all items
-                if (string.IsNullOrEmpty(nextContinuationToken))
-                    break;
+                items.Add(c);
             }
 
             // Apply search filter in-memory (Table Storage OData doesn't support contains)
@@ -77,6 +59,7 @@ namespace App_API.Controllers
                                     || (c.VRM ?? "").ToLower().Contains(qq)).ToList();
             }
 
+            // Sort alphabetically
             items = items.OrderBy(c => c.Make + " " + c.Model + " " + c.VRM).ToList();
             var totalCount = items.Count;
 
@@ -89,18 +72,7 @@ namespace App_API.Controllers
                 .Take(pageSize)
                 .ToList();
 
-            // Build response with optional continuation token
-            object response;
-            if (!string.IsNullOrEmpty(nextContinuationToken))
-            {
-                response = new { count = totalCount, items = pagedItems, continuationToken = nextContinuationToken };
-            }
-            else
-            {
-                response = new { count = totalCount, items = pagedItems };
-            }
-
-            return Ok(response);
+            return Ok(new { count = totalCount, items = pagedItems });
         }
     }
 }

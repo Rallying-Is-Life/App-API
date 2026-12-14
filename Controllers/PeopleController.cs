@@ -59,20 +59,23 @@ namespace App_API.Controllers
                     personEventCounts[personRowKey] = 1;
             }
 
+            // Batch fetch all person details in one or few queries
+            var personDetails = await FetchPersonDetailsBatch(personEventCounts.Keys);
+
             // Build list of people with details
             var people = new List<object>();
             foreach (var kvp in personEventCounts)
             {
                 var personRowKey = kvp.Key;
                 var eventCount = kvp.Value;
+
                 string first = "", surname = "", country = "", region = "";
-                FilterInputValidator.ValidateGuid("personRowKey", personRowKey);
-                await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(personRowKey)))
+                if (personDetails.TryGetValue(personRowKey, out var details))
                 {
-                    first = p["FirstName"]?.ToString() ?? "";
-                    surname = p["Surname"]?.ToString() ?? "";
-                    country = p["Country"]?.ToString() ?? "";
-                    region = p["Region"]?.ToString() ?? "";
+                    first = details.FirstName;
+                    surname = details.Surname;
+                    country = details.Country;
+                    region = details.Region;
                 }
 
                 // Apply search filter if provided
@@ -102,6 +105,42 @@ namespace App_API.Controllers
                 .ToList();
 
             return Ok(new { count = totalCount, items = pagedItems });
+        }
+
+        /// <summary>
+        /// Batch fetches person details for the given RowKeys using chunked OR filters.
+        /// Returns a dictionary keyed by personRowKey for O(1) lookup.
+        /// </summary>
+        private async Task<Dictionary<string, (string FirstName, string Surname, string Country, string Region)>> FetchPersonDetailsBatch(IEnumerable<string> personRowKeys)
+        {
+            var result = new Dictionary<string, (string FirstName, string Surname, string Country, string Region)>(StringComparer.OrdinalIgnoreCase);
+            var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (keys.Count == 0)
+                return result;
+
+            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
+            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
+            // we can fit roughly 50 keys per filter safely.
+            const int batchSize = 50;
+
+            for (int i = 0; i < keys.Count; i += batchSize)
+            {
+                var batch = keys.Skip(i).Take(batchSize).ToList();
+                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
+
+                await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
+                {
+                    var rowKey = entity.RowKey;
+                    var firstName = entity.GetString("FirstName") ?? "";
+                    var surname = entity.GetString("Surname") ?? "";
+                    var country = entity.GetString("Country") ?? "";
+                    var region = entity.GetString("Region") ?? "";
+                    result[rowKey] = (firstName, surname, country, region);
+                }
+            }
+
+            return result;
         }
     }
 }

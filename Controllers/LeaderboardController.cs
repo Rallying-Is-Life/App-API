@@ -182,10 +182,13 @@ namespace App_API.Controllers
                     coDriverCountry = entry.CoDriverNat;
                 }
 
+                // Only assign positions to finishers (Status == "Finished")
+                var isFinisher = string.Equals(l.Status, "Finished", StringComparison.OrdinalIgnoreCase);
+
                 items.Add(new
                 {
-                    overallPosition = l.OverallPosition,
-                    classPosition = l.ClassPosition,
+                    overallPosition = isFinisher ? l.OverallPosition : (int?)null,
+                    classPosition = isFinisher ? l.ClassPosition : (int?)null,
                     entrantId = l.RowKey,
                     driverName = entry?.DriverName ?? string.Empty,
                     coDriverName = entry?.CoDriverName ?? string.Empty,

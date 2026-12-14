@@ -117,18 +117,23 @@ namespace App_API.Controllers
             if (leaderboard.Count == 0)
                 return Ok(new { rallyRowKey = id, count = 0, items = Array.Empty<object>() });
 
-            var entrantIds = leaderboard.Select(l => l.RowKey).ToList();
-            var entries = new Dictionary<string, EventEntryTableEntity>();
-            foreach (var eid in entrantIds)
+            var entrantIds = leaderboard.Select(l => l.RowKey).Distinct().ToList();
+
+            // Batch fetch all entries for this rally in one query (or few batched queries)
+            var entries = await FetchEntriesBatch(id, entrantIds);
+
+            // Collect all unique person RowKeys from entries for batch nationality lookup
+            var personRowKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries.Values)
             {
-                try
-                {
-                    var resp = await _entriesClient.GetEntityIfExistsAsync<EventEntryTableEntity>(id, eid);
-                    if (resp.HasValue)
-                        entries[eid] = resp.Value;
-                }
-                catch { }
+                if (!string.IsNullOrEmpty(entry.DriverPersonRowKey))
+                    personRowKeys.Add(entry.DriverPersonRowKey);
+                if (!string.IsNullOrEmpty(entry.CoDriverPersonRowKey))
+                    personRowKeys.Add(entry.CoDriverPersonRowKey);
             }
+
+            // Batch fetch all people for nationality lookup
+            var peopleByRowKey = await FetchPeopleByRowKeysBatch(personRowKeys);
 
             // Sort: finishers first (StagesCompleted == TotalStages) by OverallPosition asc,
             // then retirees by StagesCompleted desc, TotalTimeSeconds asc
@@ -144,12 +149,14 @@ namespace App_API.Controllers
             {
                 entries.TryGetValue(l.RowKey, out var entry);
 
-                // Get driver nationality from tblPeople
+                // Get driver nationality from batched people lookup, with fallbacks
                 var driverCountry = string.Empty;
                 var driverRegion = string.Empty;
-                if (!string.IsNullOrEmpty(entry?.DriverPersonRowKey))
+                if (!string.IsNullOrEmpty(entry?.DriverPersonRowKey) &&
+                    peopleByRowKey.TryGetValue(entry.DriverPersonRowKey, out var driverDetails))
                 {
-                    (driverCountry, driverRegion) = await GetPersonNationality(entry.DriverPersonRowKey);
+                    driverCountry = driverDetails.Country;
+                    driverRegion = driverDetails.Region;
                 }
                 else if (!string.IsNullOrEmpty(entry?.DriverName))
                 {
@@ -163,12 +170,14 @@ namespace App_API.Controllers
                     driverCountry = entry.DriverNat;
                 }
 
-                // Get co-driver nationality from tblPeople
+                // Get co-driver nationality from batched people lookup, with fallbacks
                 var coDriverCountry = string.Empty;
                 var coDriverRegion = string.Empty;
-                if (!string.IsNullOrEmpty(entry?.CoDriverPersonRowKey))
+                if (!string.IsNullOrEmpty(entry?.CoDriverPersonRowKey) &&
+                    peopleByRowKey.TryGetValue(entry.CoDriverPersonRowKey, out var coDriverDetails))
                 {
-                    (coDriverCountry, coDriverRegion) = await GetPersonNationality(entry.CoDriverPersonRowKey);
+                    coDriverCountry = coDriverDetails.Country;
+                    coDriverRegion = coDriverDetails.Region;
                 }
                 else if (!string.IsNullOrEmpty(entry?.CoDriverName))
                 {
@@ -210,6 +219,68 @@ namespace App_API.Controllers
             }
 
             return Ok(new { rallyRowKey = id, count = items.Count, items });
+        }
+
+        /// <summary>
+        /// Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
+        /// Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
+        /// </summary>
+        private async Task<Dictionary<string, EventEntryTableEntity>> FetchEntriesBatch(string partitionKey, IEnumerable<string> entrantIds)
+        {
+            var result = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
+            var keys = entrantIds.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (keys.Count == 0)
+                return result;
+
+            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
+            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
+            // we can fit roughly 50 keys per filter safely.
+            const int batchSize = 50;
+
+            for (int i = 0; i < keys.Count; i += batchSize)
+            {
+                var batch = keys.Skip(i).Take(batchSize).ToList();
+                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(partitionKey), ODataFilter.Or(rowKeyFilters.ToArray()));
+
+                await foreach (var entity in _entriesClient.QueryAsync<EventEntryTableEntity>(filter: filter))
+                {
+                    result[entity.RowKey] = entity;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Batch fetches person details for the given RowKeys using chunked OR filters.
+        /// Returns a dictionary keyed by personRowKey for O(1) lookup.
+        /// </summary>
+        private async Task<Dictionary<string, (string Country, string Region)>> FetchPeopleByRowKeysBatch(IEnumerable<string> personRowKeys)
+        {
+            var result = new Dictionary<string, (string Country, string Region)>(StringComparer.OrdinalIgnoreCase);
+            var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (keys.Count == 0)
+                return result;
+
+            const int batchSize = 50;
+
+            for (int i = 0; i < keys.Count; i += batchSize)
+            {
+                var batch = keys.Skip(i).Take(batchSize).ToList();
+                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
+
+                await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
+                {
+                    var rowKey = entity.RowKey;
+                    var country = entity.GetString("Country") ?? string.Empty;
+                    var region = entity.GetString("Region") ?? string.Empty;
+                    result[rowKey] = (country, region);
+                }
+            }
+
+            return result;
         }
 
         // GET /leaderboard/entrant?id=<rallyRowKey>&entrantId=<e>
@@ -289,19 +360,9 @@ namespace App_API.Controllers
                         allStageResults.Add(entity);
                 }
 
-                // Get entries for driver/co-driver/car info
+                // Get entries for driver/co-driver/car info - BATCH FETCH
                 var allEntrantIds = allStageResults.Select(s => s.RowKey.Split('_')[0]).Distinct().ToList();
-                var entries = new Dictionary<string, EventEntryTableEntity>();
-                foreach (var eid in allEntrantIds)
-                {
-                    try
-                    {
-                        var resp = await _entriesClient.GetEntityIfExistsAsync<EventEntryTableEntity>(id, eid);
-                        if (resp.HasValue)
-                            entries[eid] = resp.Value;
-                    }
-                    catch { }
-                }
+                var entries = await FetchEntriesBatch(id, allEntrantIds);
 
                 // Sort by TimeSeconds asc (null last)
                 var sorted = allStageResults
@@ -407,22 +468,35 @@ namespace App_API.Controllers
                     driverNat = entry.DriverNat;
                 else if (!string.IsNullOrEmpty(entry.DriverPersonRowKey))
                 {
-                    FilterInputValidator.ValidateGuid("DriverPersonRowKey", entry.DriverPersonRowKey);
-                    await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(entry.DriverPersonRowKey)))
+                    // Try batch fetch first (single person), fall back to query
+                    var personDetails = await FetchPeopleByRowKeysBatch(new[] { entry.DriverPersonRowKey });
+                    if (personDetails.TryGetValue(entry.DriverPersonRowKey, out var details))
+                        driverNat = details.Country;
+                    else
                     {
-                        driverNat = person.GetString("Country") ?? string.Empty;
-                        break;
+                        FilterInputValidator.ValidateGuid("DriverPersonRowKey", entry.DriverPersonRowKey);
+                        await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(entry.DriverPersonRowKey)))
+                        {
+                            driverNat = person.GetString("Country") ?? string.Empty;
+                            break;
+                        }
                     }
                 }
                 if (!string.IsNullOrEmpty(entry.CoDriverNat))
                     coDriverNat = entry.CoDriverNat;
                 else if (!string.IsNullOrEmpty(entry.CoDriverPersonRowKey))
                 {
-                    FilterInputValidator.ValidateGuid("CoDriverPersonRowKey", entry.CoDriverPersonRowKey);
-                    await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(entry.CoDriverPersonRowKey)))
+                    var personDetails = await FetchPeopleByRowKeysBatch(new[] { entry.CoDriverPersonRowKey });
+                    if (personDetails.TryGetValue(entry.CoDriverPersonRowKey, out var details))
+                        coDriverNat = details.Country;
+                    else
                     {
-                        coDriverNat = person.GetString("Country") ?? string.Empty;
-                        break;
+                        FilterInputValidator.ValidateGuid("CoDriverPersonRowKey", entry.CoDriverPersonRowKey);
+                        await foreach (var person in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(entry.CoDriverPersonRowKey)))
+                        {
+                            coDriverNat = person.GetString("Country") ?? string.Empty;
+                            break;
+                        }
                     }
                 }
             }
@@ -472,25 +546,22 @@ namespace App_API.Controllers
             if (stageResults.Count == 0)
                 return Ok(new { stageSequence = stageSeq, stageName, items = Array.Empty<object>() });
 
-            // Get entries for driver/co-driver/car info
+            // Get entries for driver/co-driver/car info - BATCH FETCH
             var entrantIds = stageResults.Select(s => s.RowKey.Split('_')[0]).Distinct().ToList();
-            var entries = new Dictionary<string, EventEntryTableEntity>();
-            foreach (var eid in entrantIds)
+            var entries = await FetchEntriesBatch(id, entrantIds);
+
+            // Filter by class if provided
+            if (!string.IsNullOrEmpty(classId))
             {
-                try
+                var filteredEntries = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
+                var filterClass = classId.Trim();
+                foreach (var kvp in entries)
                 {
-                    var resp = await _entriesClient.GetEntityIfExistsAsync<EventEntryTableEntity>(id, eid);
-                    if (resp.HasValue)
-                    {
-                        var entry = resp.Value;
-                        // Normalize class for comparison (trim whitespace) - use RaceClass as fallback
-                        var entryClass = (entry.Class ?? entry.RaceClass)?.Trim() ?? "";
-                        var filterClass = classId?.Trim() ?? "";
-                        if (string.IsNullOrEmpty(filterClass) || string.Equals(entryClass, filterClass, StringComparison.OrdinalIgnoreCase))
-                            entries[eid] = entry;
-                    }
+                    var entryClass = (kvp.Value.Class ?? kvp.Value.RaceClass)?.Trim() ?? "";
+                    if (string.Equals(entryClass, filterClass, StringComparison.OrdinalIgnoreCase))
+                        filteredEntries[kvp.Key] = kvp.Value;
                 }
-                catch { }
+                entries = filteredEntries;
             }
 
             // Sort by TimeSeconds asc (null last)
@@ -595,21 +666,23 @@ namespace App_API.Controllers
             if (leaderboard.Count == 0)
                 return Ok(new { rallyRowKey = id, count = 0, items = Array.Empty<object>() });
 
-            var entrantIds = leaderboard.Select(l => l.RowKey).ToList();
-            var entries = new Dictionary<string, EventEntryTableEntity>();
-            foreach (var eid in entrantIds)
+            var entrantIds = leaderboard.Select(l => l.RowKey).Distinct().ToList();
+
+            // Batch fetch entries
+            var entries = await FetchEntriesBatch(id, entrantIds);
+
+            // Filter by class if provided
+            if (!string.IsNullOrEmpty(classId))
             {
-                try
+                var filteredEntries = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
+                var filterClass = classId.Trim();
+                foreach (var kvp in entries)
                 {
-                    var resp = await _entriesClient.GetEntityIfExistsAsync<EventEntryTableEntity>(id, eid);
-                    if (resp.HasValue)
-                    {
-                        var entry = resp.Value;
-                        var entryClass = (entry.Class ?? entry.RaceClass)?.Trim() ?? ""; var filterClass = classId?.Trim() ?? ""; if (string.IsNullOrEmpty(filterClass) || string.Equals(entryClass, filterClass, StringComparison.OrdinalIgnoreCase))
-                            entries[eid] = entry;
-                    }
+                    var entryClass = (kvp.Value.Class ?? kvp.Value.RaceClass)?.Trim() ?? "";
+                    if (string.Equals(entryClass, filterClass, StringComparison.OrdinalIgnoreCase))
+                        filteredEntries[kvp.Key] = kvp.Value;
                 }
-                catch { }
+                entries = filteredEntries;
             }
 
             // Sort: StagesCompleted desc, then TotalTimeSeconds asc

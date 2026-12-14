@@ -35,8 +35,7 @@ namespace App_API.Controllers
             int page = 1,
             int pageSize = 20,
             string? q = null,
-            bool countOnly = false,
-            string? continuationToken = null)
+            bool countOnly = false)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
@@ -52,26 +51,15 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            // Rallies are stored with PartitionKey = rally RowKey (each rally in its own partition)
-            // No partition filter possible for listing all rallies; use continuation tokens for server-side paging
-            var query = _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: pageSize);
+            // Rallies: each rally in its own partition - no partition filter possible
+            // Stream all entities using continuation tokens
+            var query = _rallyClient.QueryAsync<RallyTableEntity>();
 
-            string? nextContinuationToken = null;
             var items = new List<RallyTableEntity>();
 
-            await foreach (var pageResult in query.AsPages(continuationToken, pageSize))
+            await foreach (var r in query)
             {
-                items.AddRange(pageResult.Values);
-                nextContinuationToken = pageResult.ContinuationToken;
-
-                if (string.IsNullOrWhiteSpace(q) && items.Count >= pageSize)
-                {
-                    if (string.IsNullOrEmpty(continuationToken) && page == 1)
-                        break;
-                }
-
-                if (string.IsNullOrEmpty(nextContinuationToken))
-                    break;
+                items.Add(r);
             }
 
             // Apply search filter in-memory
@@ -107,17 +95,7 @@ namespace App_API.Controllers
                 })
                 .ToList();
 
-            object response;
-            if (!string.IsNullOrEmpty(nextContinuationToken))
-            {
-                response = new { count = totalCount, items = pagedItems, continuationToken = nextContinuationToken };
-            }
-            else
-            {
-                response = new { count = totalCount, items = pagedItems };
-            }
-
-            return Ok(response);
+            return Ok(new { count = totalCount, items = pagedItems });
         }
     }
 }

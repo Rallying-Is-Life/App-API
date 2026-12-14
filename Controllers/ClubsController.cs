@@ -22,8 +22,7 @@ namespace App_API.Controllers
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 20,
             [FromQuery] string? q = null,
-            [FromQuery] bool countOnly = false,
-            [FromQuery] string? continuationToken = null)
+            [FromQuery] bool countOnly = false)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
@@ -39,26 +38,16 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            // Use partition-aware query with continuation tokens for server-side paging
+            // Use partition-aware query with continuation tokens to stream ALL entities
             // Clubs are stored with PartitionKey = "club"
-            var query = _clubClient.QueryAsync<ClubTableEntity>(filter: "PartitionKey eq 'club'", maxPerPage: pageSize);
+            var query = _clubClient.QueryAsync<ClubTableEntity>(filter: "PartitionKey eq 'club'");
 
-            string? nextContinuationToken = null;
             var items = new List<ClubTableEntity>();
 
-            await foreach (var pageResult in query.AsPages(continuationToken, pageSize))
+            // Stream all entities using continuation tokens
+            await foreach (ClubTableEntity c in query)
             {
-                items.AddRange(pageResult.Values);
-                nextContinuationToken = pageResult.ContinuationToken;
-
-                if (string.IsNullOrWhiteSpace(q) && items.Count >= pageSize)
-                {
-                    if (string.IsNullOrEmpty(continuationToken) && page == 1)
-                        break;
-                }
-
-                if (string.IsNullOrEmpty(nextContinuationToken))
-                    break;
+                items.Add(c);
             }
 
             // Apply search filter in-memory (Table Storage OData doesn't support contains)
@@ -68,28 +57,20 @@ namespace App_API.Controllers
                 items = items.Where(c => (c.ClubName ?? "").ToLower().Contains(qq)).ToList();
             }
 
+            // Sort alphabetically
             items = items.OrderBy(c => c.ClubName).ToList();
             var totalCount = items.Count;
 
             if (countOnly)
                 return Ok(new { count = totalCount });
 
+            // Apply paging for in-memory filtered results
             var pagedItems = items
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToList();
 
-            object response;
-            if (!string.IsNullOrEmpty(nextContinuationToken))
-            {
-                response = new { count = totalCount, items = pagedItems, continuationToken = nextContinuationToken };
-            }
-            else
-            {
-                response = new { count = totalCount, items = pagedItems };
-            }
-
-            return Ok(response);
+            return Ok(new { count = totalCount, items = pagedItems });
         }
     }
 }

@@ -30,19 +30,29 @@ namespace App_API.Controllers
         [AllowAnonymous]
         public async Task<IActionResult> Get()
         {
-            int C = 0, R = 0, S = 0;
+            // Partition-aware counts where possible
+            // Clubs: PartitionKey = "club"
+            int C = 0;
+            await foreach (var _ in _clubClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'club'")) C++;
 
-            await foreach (var _ in _clubClient.QueryAsync<TableEntity>()) C++;
+            // Rallies: each rally is its own partition - no partition filter possible
+            int R = 0;
             await foreach (var _ in _rallyClient.QueryAsync<TableEntity>()) R++;
+
+            // Stages: PartitionKey = rally RowKey - no partition filter for all stages
+            int S = 0;
             await foreach (var _ in _stageClient.QueryAsync<TableEntity>()) S++;
 
+            // Cars: PartitionKey = "car"
             int cars = 0;
-            await foreach (var _ in _carClient.QueryAsync<TableEntity>()) cars++;
+            await foreach (var _ in _carClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'car'")) cars++;
 
+            // Rescue/Recovery: PartitionKey = "rescueUnit" / "recoveryUnit" (already partitioned)
             int rescue = 0, recovery = 0;
             await foreach (var _ in _rescueRecoveryClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'rescueUnit'")) rescue++;
             await foreach (var _ in _rescueRecoveryClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'recoveryUnit'")) recovery++;
 
+            // People: use existing Role filter (already efficient)
             var driverPersonKeys = new HashSet<string>();
             var coDriverPersonKeys = new HashSet<string>();
 

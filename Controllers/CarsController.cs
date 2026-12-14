@@ -22,7 +22,8 @@ namespace App_API.Controllers
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 20,
             [FromQuery] string? q = null,
-            [FromQuery] bool countOnly = false)
+            [FromQuery] bool countOnly = false,
+            [FromQuery] string? continuationToken = null)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
@@ -38,27 +39,68 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            var list = new List<CarTableEntity>();
-            await foreach (CarTableEntity c in _carClient.QueryAsync<CarTableEntity>()) { list.Add(c); }
+            // Use partition-aware query with continuation tokens for server-side paging
+            // Cars are stored with PartitionKey = "car"
+            var query = _carClient.QueryAsync<CarTableEntity>(filter: "PartitionKey eq 'car'", maxPerPage: pageSize);
 
+            string? nextContinuationToken = null;
+            var items = new List<CarTableEntity>();
+
+            // If continuationToken provided, resume from that page; otherwise start from beginning
+            // Note: For page > 1 without continuationToken, we fall back to page-based skip (less efficient)
+            // but this maintains backward compatibility for first page
+            await foreach (var pageResult in query.AsPages(continuationToken, pageSize))
+            {
+                items.AddRange(pageResult.Values);
+                nextContinuationToken = pageResult.ContinuationToken;
+
+                // For search, we need all items to filter in-memory (Table Storage doesn't support full-text search)
+                // But we can stop early if we have enough for the requested page without search
+                if (string.IsNullOrWhiteSpace(q) && items.Count >= pageSize)
+                {
+                    // We have enough items for the first page
+                    if (string.IsNullOrEmpty(continuationToken) && page == 1)
+                        break;
+                }
+
+                // If no continuation token, we've got all items
+                if (string.IsNullOrEmpty(nextContinuationToken))
+                    break;
+            }
+
+            // Apply search filter in-memory (Table Storage OData doesn't support contains)
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var qq = q.ToLower();
-                list = list.Where(c => (c.Make ?? "").ToLower().Contains(qq) || (c.Model ?? "").ToLower().Contains(qq) || (c.VRM ?? "").ToLower().Contains(qq)).ToList();
+                items = items.Where(c => (c.Make ?? "").ToLower().Contains(qq)
+                                    || (c.Model ?? "").ToLower().Contains(qq)
+                                    || (c.VRM ?? "").ToLower().Contains(qq)).ToList();
             }
 
-            list = list.OrderBy(c => c.Make + " " + c.Model + " " + c.VRM).ToList();
-            var totalCount = list.Count;
+            items = items.OrderBy(c => c.Make + " " + c.Model + " " + c.VRM).ToList();
+            var totalCount = items.Count;
 
             if (countOnly)
                 return Ok(new { count = totalCount });
 
-            var pagedItems = list
+            // Apply paging for in-memory filtered results
+            var pagedItems = items
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            // Build response with optional continuation token
+            object response;
+            if (!string.IsNullOrEmpty(nextContinuationToken))
+            {
+                response = new { count = totalCount, items = pagedItems, continuationToken = nextContinuationToken };
+            }
+            else
+            {
+                response = new { count = totalCount, items = pagedItems };
+            }
+
+            return Ok(response);
         }
     }
 }

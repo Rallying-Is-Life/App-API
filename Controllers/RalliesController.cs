@@ -35,7 +35,8 @@ namespace App_API.Controllers
             int page = 1,
             int pageSize = 20,
             string? q = null,
-            bool countOnly = false)
+            bool countOnly = false,
+            string? continuationToken = null)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
@@ -51,21 +52,40 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            var list = new List<RallyTableEntity>();
-            await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 100)) { list.Add(r); }
+            // Rallies are stored with PartitionKey = rally RowKey (each rally in its own partition)
+            // No partition filter possible for listing all rallies; use continuation tokens for server-side paging
+            var query = _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: pageSize);
 
-            // Apply search filter
+            string? nextContinuationToken = null;
+            var items = new List<RallyTableEntity>();
+
+            await foreach (var pageResult in query.AsPages(continuationToken, pageSize))
+            {
+                items.AddRange(pageResult.Values);
+                nextContinuationToken = pageResult.ContinuationToken;
+
+                if (string.IsNullOrWhiteSpace(q) && items.Count >= pageSize)
+                {
+                    if (string.IsNullOrEmpty(continuationToken) && page == 1)
+                        break;
+                }
+
+                if (string.IsNullOrEmpty(nextContinuationToken))
+                    break;
+            }
+
+            // Apply search filter in-memory
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var qq = q.ToLower();
-                list = list.Where(r =>
+                items = items.Where(r =>
                     (r.EventName ?? "").ToLower().Contains(qq) ||
                     (r.Country ?? "").ToLower().Contains(qq) ||
                     (r.Region ?? "").ToLower().Contains(qq)
                 ).ToList();
             }
 
-            var orderedList = list.OrderByDescending(r => r.EventDate).ToList();
+            var orderedList = items.OrderByDescending(r => r.EventDate).ToList();
             var totalCount = orderedList.Count;
 
             if (countOnly)
@@ -87,7 +107,17 @@ namespace App_API.Controllers
                 })
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            object response;
+            if (!string.IsNullOrEmpty(nextContinuationToken))
+            {
+                response = new { count = totalCount, items = pagedItems, continuationToken = nextContinuationToken };
+            }
+            else
+            {
+                response = new { count = totalCount, items = pagedItems };
+            }
+
+            return Ok(response);
         }
     }
 }

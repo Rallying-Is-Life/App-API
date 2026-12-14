@@ -98,8 +98,12 @@ namespace App_API.Controllers
                         await foreach (var lb in _leaderboardClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyAndRowKey(rallyRowKey, eventRowKey), maxPerPage: 1))
                         {
                             status = lb.GetString("Status") ?? "";
-                            overallPosition = lb.GetInt32("OverallPosition");
-                            classPosition = lb.GetInt32("ClassPosition");
+                            // Only return positions for finishers
+                            if (string.Equals(status, "Finished", StringComparison.OrdinalIgnoreCase))
+                            {
+                                overallPosition = lb.GetInt32("OverallPosition");
+                                classPosition = lb.GetInt32("ClassPosition");
+                            }
                             break;
                         }
                     }

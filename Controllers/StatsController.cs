@@ -31,9 +31,9 @@ namespace App_API.Controllers
         public async Task<IActionResult> Get()
         {
             // Partition-aware counts where possible
-            // Clubs: PartitionKey = "club"
+            // Clubs: PartitionKey = "clubOverview"
             int C = 0;
-            await foreach (var _ in _clubClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'club'")) C++;
+            await foreach (var _ in _clubClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'clubOverview'")) C++;
 
             // Rallies: each rally is its own partition - no partition filter possible
             int R = 0;

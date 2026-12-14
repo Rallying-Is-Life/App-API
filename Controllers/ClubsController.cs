@@ -38,23 +38,34 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            var list = new List<ClubTableEntity>();
-            await foreach (ClubTableEntity c in _clubClient.QueryAsync<ClubTableEntity>()) { list.Add(c); }
+            // Use partition-aware query with continuation tokens to stream ALL entities
+            // Clubs are stored with PartitionKey = "club"
+            var query = _clubClient.QueryAsync<ClubTableEntity>(filter: "PartitionKey eq 'club'");
 
-            // Apply search filter
+            var items = new List<ClubTableEntity>();
+
+            // Stream all entities using continuation tokens
+            await foreach (ClubTableEntity c in query)
+            {
+                items.Add(c);
+            }
+
+            // Apply search filter in-memory (Table Storage OData doesn't support contains)
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var qq = q.ToLower();
-                list = list.Where(c => (c.ClubName ?? "").ToLower().Contains(qq)).ToList();
+                items = items.Where(c => (c.ClubName ?? "").ToLower().Contains(qq)).ToList();
             }
 
-            list = list.OrderBy(c => c.ClubName).ToList();
-            var totalCount = list.Count;
+            // Sort alphabetically
+            items = items.OrderBy(c => c.ClubName).ToList();
+            var totalCount = items.Count;
 
             if (countOnly)
                 return Ok(new { count = totalCount });
 
-            var pagedItems = list
+            // Apply paging for in-memory filtered results
+            var pagedItems = items
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToList();

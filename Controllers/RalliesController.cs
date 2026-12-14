@@ -51,21 +51,29 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            var list = new List<RallyTableEntity>();
-            await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 100)) { list.Add(r); }
+            // Rallies: each rally in its own partition - no partition filter possible
+            // Stream all entities using continuation tokens
+            var query = _rallyClient.QueryAsync<RallyTableEntity>();
 
-            // Apply search filter
+            var items = new List<RallyTableEntity>();
+
+            await foreach (var r in query)
+            {
+                items.Add(r);
+            }
+
+            // Apply search filter in-memory
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var qq = q.ToLower();
-                list = list.Where(r =>
+                items = items.Where(r =>
                     (r.EventName ?? "").ToLower().Contains(qq) ||
                     (r.Country ?? "").ToLower().Contains(qq) ||
                     (r.Region ?? "").ToLower().Contains(qq)
                 ).ToList();
             }
 
-            var orderedList = list.OrderByDescending(r => r.EventDate).ToList();
+            var orderedList = items.OrderByDescending(r => r.EventDate).ToList();
             var totalCount = orderedList.Count;
 
             if (countOnly)

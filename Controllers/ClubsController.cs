@@ -39,8 +39,8 @@ namespace App_API.Controllers
             }
 
             // Use partition-aware query with continuation tokens to stream ALL entities
-            // Clubs are stored with PartitionKey = "club"
-            var query = _clubClient.QueryAsync<ClubTableEntity>(filter: "PartitionKey eq 'club'");
+            // Clubs are stored with PartitionKey = "clubOverview"
+            var query = _clubClient.QueryAsync<ClubTableEntity>(filter: "PartitionKey eq 'clubOverview'");
 
             var items = new List<ClubTableEntity>();
 

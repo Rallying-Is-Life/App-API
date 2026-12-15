@@ -36,25 +36,25 @@ namespace App_API.Controllers
             var club = clubResp.Value;
 
             // Get all rally RowKeys from club index
-            var rallyRowKeys = new List<string>();
+            var rallyIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             await foreach (var entry in _clubIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(id)))
             {
                 if (!string.IsNullOrEmpty(entry.RowKey))
-                    rallyRowKeys.Add(entry.RowKey);
+                    rallyIds.Add(entry.RowKey);
             }
 
             // Fetch all rallies once and build lookup by RowKey (like RecoveryProfilesController does)
-            var rallyEntities = new Dictionary<string, RallyTableEntity>();
+            var rallyEntities = new Dictionary<string, RallyTableEntity>(StringComparer.OrdinalIgnoreCase);
             await foreach (var rally in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 500))
             {
-                if (!string.IsNullOrEmpty(rally.RowKey) && rallyRowKeys.Contains(rally.RowKey))
+                if (!string.IsNullOrEmpty(rally.RowKey) && rallyIds.Contains(rally.RowKey))
                 {
                     rallyEntities[rally.RowKey] = rally;
                 }
             }
 
             var rallies = new List<RallyLink>();
-            foreach (var rallyRowKey in rallyRowKeys)
+            foreach (var rallyRowKey in rallyIds)
             {
                 var rallyName = rallyRowKey;
                 int rallyYear = 0;

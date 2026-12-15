@@ -43,11 +43,15 @@ namespace App_API.Controllers
                     rallyRowKeys.Add(entry.RowKey);
             }
 
-            // Batch fetch all rallies in one query per partition (each rally is its own partition)
-            // Use composite key batch fetch since each rally has different PartitionKey
-            var rallyKeys = rallyRowKeys.Select(rk => (PartitionKey: rk, RowKey: rk)).ToList();
-            var rallyEntities = await _batchService.BatchFetchByCompositeKeysAsync<RallyTableEntity>(
-                TableNames.tblRallyDetails, rallyKeys);
+            // Fetch all rallies once and build lookup by RowKey (like RecoveryProfilesController does)
+            var rallyEntities = new Dictionary<string, RallyTableEntity>();
+            await foreach (var rally in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 500))
+            {
+                if (!string.IsNullOrEmpty(rally.RowKey) && rallyRowKeys.Contains(rally.RowKey))
+                {
+                    rallyEntities[rally.RowKey] = rally;
+                }
+            }
 
             var rallies = new List<RallyLink>();
             foreach (var rallyRowKey in rallyRowKeys)
@@ -55,8 +59,7 @@ namespace App_API.Controllers
                 var rallyName = rallyRowKey;
                 int rallyYear = 0;
 
-                var compositeKey = $"{rallyRowKey}_{rallyRowKey}";
-                if (rallyEntities.TryGetValue(compositeKey, out var rallyEntity))
+                if (rallyEntities.TryGetValue(rallyRowKey, out var rallyEntity))
                 {
                     rallyName = rallyEntity.EventName ?? rallyRowKey;
                     rallyYear = rallyEntity.Year;

@@ -58,18 +58,20 @@ namespace App_API.Controllers
             {
                 var rallyName = rallyRowKey;
                 int rallyYear = 0;
+                DateTimeOffset eventDate = DateTime.Now;
 
                 if (rallyEntities.TryGetValue(rallyRowKey, out var rallyEntity))
                 {
                     rallyName = rallyEntity.EventName ?? rallyRowKey;
                     rallyYear = rallyEntity.Year;
+                    eventDate = rallyEntity.EventDate;
                 }
 
                 rallies.Add(new RallyLink
                 {
                     RallyRowKey = rallyRowKey,
                     RallyName = rallyName,
-                    EventDate = rallyEntity?.EventDate ?? DateTime.Now,
+                    EventDate = eventDate,
                     Year = rallyYear
                 });
             }

@@ -11,12 +11,14 @@ namespace App_API.Controllers
         private readonly TableClient _carClient;
         private readonly TableClient _carIndexClient;
         private readonly TableClient _entriesClient;
+        private readonly TableStorageBatchService _batchService;
 
-        public CarProfileController(TableClientFactory tableFactory)
+        public CarProfileController(TableClientFactory tableFactory, TableStorageBatchService batchService)
         {
             _carClient = tableFactory.GetClient(TableNames.tblCars);
             _carIndexClient = tableFactory.GetClient(TableNames.tblCarEventIndex);
             _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
+            _batchService = batchService;
         }
 
         [HttpGet("/profiles/car")]
@@ -29,20 +31,23 @@ namespace App_API.Controllers
             var idxList = new List<CarEventIndex>();
             await foreach (var idx in _carIndexClient.QueryAsync<CarEventIndex>(filter: $"PartitionKey eq '{id}'")) { idxList.Add(idx); }
 
+            // Collect all EventRowKeys for batch fetch
+            var eventRowKeys = idxList.Select(e => e.EventRowKey).Where(rk => !string.IsNullOrEmpty(rk)).Distinct().ToList();
+
+            // Batch fetch all entries (cross-partition query since each rally is different PartitionKey)
+            var entries = await _batchService.BatchFetchByRowKeysAsync<TableEntity>(TableNames.tblEventEntries, eventRowKeys);
+
             var rallies = new List<object>();
             foreach (var e in idxList.OrderBy(x => x.EventDate))
             {
                 string rallyRowKey = e.RowKey; // default fallback
                 string entrantId = e.EventRowKey; // tblEventEntries.RowKey == leaderboard entrantId
-                try
+
+                if (!string.IsNullOrEmpty(e.EventRowKey) && entries.TryGetValue(e.EventRowKey, out var entry))
                 {
-                    await foreach (var ent in _entriesClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{e.EventRowKey}'"))
-                    {
-                        rallyRowKey = ent.PartitionKey ?? e.RowKey;
-                        break;
-                    }
+                    rallyRowKey = entry.PartitionKey ?? e.RowKey;
                 }
-                catch { }
+
                 rallies.Add(new
                 {
                     year = e.EventYear > 0 ? e.EventYear : (e.EventDate?.Year ?? 0),
@@ -51,6 +56,7 @@ namespace App_API.Controllers
                     entrantId = entrantId
                 });
             }
+
             return Ok(new
             {
                 make = car.Value.Make,

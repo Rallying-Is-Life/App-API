@@ -209,21 +209,55 @@ namespace App_API.Controllers
 
             // Stage RowKey format in index is typically {rallyId}-{stageNumber}
             var stageRowKey = $"{id}-{stageSeq}";
+            var indexEntries = new List<TableEntity>();
             await foreach (var entity in _stageIndexClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{stageRowKey}'"))
             {
-                var pointType = entity.GetString("PointType") ?? "";
-                var unitId = entity.GetString("UnitId") ?? "";
-                var unitType = entity.GetString("UnitType") ?? ""; // "rescue" or "recovery"
+                indexEntries.Add(entity);
+            }
 
-                // Get unit details from tblRescueRecoveryUnits
-                var partitionKey = unitType == "recovery" ? "recoveryUnit" : "rescueUnit";
-                await foreach (var u in _rescueRecoveryClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{partitionKey}' and RowKey eq '{unitId}'", maxPerPage: 1))
+            if (indexEntries.Count > 0)
+            {
+                // Collect unitIds by type for batch fetch
+                var rescueUnitIds = new List<string>();
+                var recoveryUnitIds = new List<string>();
+
+                foreach (var entity in indexEntries)
                 {
+                    var unitId = entity.GetString("UnitId") ?? string.Empty;
+                    var unitType = entity.GetString("UnitType") ?? string.Empty;
+
+                    if (unitType == "recovery")
+                        rescueUnitIds.Add(unitId);
+                    else
+                        recoveryUnitIds.Add(unitId);
+                }
+
+                // Batch fetch rescue units (PartitionKey = "rescueUnit")
+                var rescueEntities = await _batchService.BatchFetchByPartitionAndRowKeysAsync<TableEntity>(
+                    TableNames.tblRescueRecoveryUnits, "rescueUnit", rescueUnitIds);
+
+                // Batch fetch recovery units (PartitionKey = "recoveryUnit")
+                var recoveryEntities = await _batchService.BatchFetchByPartitionAndRowKeysAsync<TableEntity>(
+                    TableNames.tblRescueRecoveryUnits, "recoveryUnit", recoveryUnitIds);
+
+                // Build unit links from batched data
+                foreach (var entity in indexEntries)
+                {
+                    var pointType = entity.GetString("PointType") ?? string.Empty;
+                    var unitId = entity.GetString("UnitId") ?? string.Empty;
+                    var unitType = entity.GetString("UnitType") ?? string.Empty;
+
+                    TableEntity? unitEntity = null;
+                    if (unitType == "recovery")
+                        recoveryEntities.TryGetValue(unitId, out unitEntity);
+                    else
+                        rescueEntities.TryGetValue(unitId, out unitEntity);
+
                     var link = new StageUnitLink
                     {
                         UnitId = unitId,
-                        Name = u.GetString("Name") ?? unitId,
-                        Website = u.GetString("Website") ?? "",
+                        Name = unitEntity?.GetString("Name") ?? unitId,
+                        Website = unitEntity?.GetString("Website") ?? string.Empty,
                         PointType = pointType,
                         UnitType = unitType
                     };
@@ -232,8 +266,6 @@ namespace App_API.Controllers
                         recoveryUnits.Add(link);
                     else
                         rescueUnits.Add(link);
-
-                    break;
                 }
             }
 

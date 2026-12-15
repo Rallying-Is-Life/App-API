@@ -2,6 +2,7 @@ using App_API.Models;
 using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Azure.Data.Tables;
 using System.Text.Json;
 using System.Xml;
@@ -23,14 +24,16 @@ namespace App_API.Controllers
         private readonly TableClient _entriesClient;
         private readonly TableClient _peopleClient;
         private readonly TableClient _rallyStagesClient;
+        private readonly ILogger<LeaderboardController> _logger;
 
-        public LeaderboardController(TableClientFactory tableFactory)
+        public LeaderboardController(TableClientFactory tableFactory, ILogger<LeaderboardController> logger)
         {
             _leaderboardClient = tableFactory.GetClient(TableNames.tblRallyLeaderboard);
             _stageResultsClient = tableFactory.GetClient(TableNames.tblStageResults);
             _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
             _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
             _rallyStagesClient = tableFactory.GetClient(TableNames.tblRallyStages);
+            _logger = logger;
         }
 
         private async Task<(string Country, string Region)> GetPersonNationality(string personRowKey)
@@ -302,6 +305,8 @@ namespace App_API.Controllers
                 stageResults.Add(entity);
             }
 
+            _logger.LogInformation("GetEntrantDetail: rally={RallyRowKey} entrant={EntrantId} stageResults queried={Count}", id, entrantId, stageResults.Count);
+
             // Sort by StageSequence (numeric)
             stageResults = stageResults.OrderBy(s => s.StageSequenceInt).ToList();
 
@@ -335,6 +340,8 @@ namespace App_API.Controllers
                 var max = maxTime.HasValue ? maxTime.Value.TotalSeconds : (double?)null;
                 stagesDict[seq] = (name, surface, bogey, max);
             }
+
+            _logger.LogInformation("GetEntrantDetail: rally={RallyRowKey} entrant={EntrantId} stageResults={Count} stagesDict={DictCount}", id, entrantId, stageResults.Count, stagesDict.Count);
 
             // Get leaderboard summary for this entrant
             var lbResp = await _leaderboardClient.GetEntityIfExistsAsync<RallyLeaderboardEntity>(id, entrantId);
@@ -436,7 +443,12 @@ namespace App_API.Controllers
             var stages = new List<object>();
             foreach (var sr in stageResults)
             {
-                stagesDict.TryGetValue(sr.StageSequenceInt, out var stageInfo);
+                bool hasStageInfo = stagesDict.TryGetValue(sr.StageSequenceInt, out var stageInfo);
+                if (!hasStageInfo)
+                {
+                    _logger.LogWarning("GetEntrantDetail: rally={RallyRowKey} entrant={EntrantId} stageSeq={StageSeq} not found in stagesDict", id, entrantId, sr.StageSequenceInt);
+                    stageInfo = (string.Empty, string.Empty, null, null);
+                }
                 stagePositions.TryGetValue(sr.StageSequenceInt, out var pos);
                 stages.Add(new
                 {

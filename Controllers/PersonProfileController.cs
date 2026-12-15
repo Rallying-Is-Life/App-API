@@ -14,14 +14,16 @@ namespace App_API.Controllers
         private readonly TableClient _entriesClient;
         private readonly TableClient _carsClient;
         private readonly TableClient _leaderboardClient;
+        private readonly TableStorageBatchService _batchService;
 
-        public PersonProfileController(TableClientFactory tableFactory)
+        public PersonProfileController(TableClientFactory tableFactory, TableStorageBatchService batchService)
         {
             _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
             _personIndexClient = tableFactory.GetClient(TableNames.tblPersonEventIndex);
             _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
             _carsClient = tableFactory.GetClient(TableNames.tblCars);
             _leaderboardClient = tableFactory.GetClient(TableNames.tblRallyLeaderboard);
+            _batchService = batchService;
         }
 
         [HttpGet("/profiles/person")]
@@ -225,125 +227,43 @@ namespace App_API.Controllers
             });
         }
 
-        /// <summary>
-        /// Batch fetches event entries by RowKey (eventRowKey) using chunked OR filters.
-        /// Returns a dictionary keyed by eventRowKey for O(1) lookup.
-        /// </summary>
+        // Batch fetches event entries by RowKey (eventRowKey) using chunked OR filters.
+        // Returns a dictionary keyed by eventRowKey for O(1) lookup.
         private async Task<Dictionary<string, TableEntity>> FetchEntriesBatch(IEnumerable<string> eventRowKeys)
         {
-            var result = new Dictionary<string, TableEntity>(StringComparer.OrdinalIgnoreCase);
-            var keys = eventRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
-
-                await foreach (var entity in _entriesClient.QueryAsync<TableEntity>(filter: filter))
-                {
-                    result[entity.RowKey] = entity;
-                }
-            }
-
-            return result;
+            return await _batchService.BatchFetchByRowKeysAsync<TableEntity>(TableNames.tblEventEntries, eventRowKeys);
         }
 
-        /// <summary>
-        /// Batch fetches leaderboard entities by composite key (rallyRowKey + eventRowKey).
-        /// Returns a dictionary keyed by "{rallyRowKey}_{eventRowKey}".
-        /// </summary>
+        // Batch fetches leaderboard entities by composite key (rallyRowKey + eventRowKey).
+        // Returns a dictionary keyed by "{rallyRowKey}_{eventRowKey}".
         private async Task<Dictionary<string, TableEntity>> FetchLeaderboardBatch(IEnumerable<string> rallyRowKeys, IEnumerable<string> eventRowKeys)
         {
-            var result = new Dictionary<string, TableEntity>(StringComparer.OrdinalIgnoreCase);
-            var rallyKeys = rallyRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            var eventKeys = eventRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-
-            if (rallyKeys.Count == 0 || eventKeys.Count == 0)
-                return result;
-
-            // For each rally, batch fetch its entrant leaderboard entries
-            foreach (var rallyKey in rallyKeys)
-            {
-                const int batchSize = 50;
-
-                for (int i = 0; i < eventKeys.Count; i += batchSize)
-                {
-                    var batch = eventKeys.Skip(i).Take(batchSize).ToList();
-                    var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                    var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(rallyKey), ODataFilter.Or(rowKeyFilters.ToArray()));
-
-                    await foreach (var entity in _leaderboardClient.QueryAsync<TableEntity>(filter: filter))
-                    {
-                        result[$"{entity.PartitionKey}_{entity.RowKey}"] = entity;
-                    }
-                }
-            }
-
-            return result;
+            var keys = rallyRowKeys
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(k => !string.IsNullOrEmpty(k))
+                .SelectMany(rallyKey => eventRowKeys
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(k => !string.IsNullOrEmpty(k))
+                    .Select(eventKey => (PartitionKey: rallyKey, RowKey: eventKey)));
+            return await _batchService.BatchFetchByCompositeKeysAsync<TableEntity>(TableNames.tblRallyLeaderboard, keys);
         }
 
-        /// <summary>
-        /// Batch fetches cars by RowKey using chunked OR filters.
-        /// Returns a dictionary keyed by carRowKey.
-        /// </summary>
+        // Batch fetches cars by RowKey using chunked OR filters.
+        // Returns a dictionary keyed by carRowKey.
         private async Task<Dictionary<string, string>> FetchCarsBatch(IEnumerable<string> carRowKeys)
         {
-            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var keys = carRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
-
-                await foreach (var entity in _carsClient.QueryAsync<TableEntity>(filter: filter))
-                {
-                    var vrm = entity.GetString("VRM") ?? "";
-                    result[entity.RowKey] = vrm;
-                }
-            }
-
-            return result;
+            return await _batchService.BatchFetchCarVrmsAsync(carRowKeys);
         }
 
-        /// <summary>
-        /// Batch fetches person details (FirstName, Surname) by RowKey using chunked OR filters.
-        /// Returns a dictionary keyed by personRowKey for O(1) lookup.
-        /// </summary>
+        // Batch fetches person details (FirstName, Surname) by RowKey using chunked OR filters.
+        // Returns a dictionary keyed by personRowKey for O(1) lookup.
         private async Task<Dictionary<string, (string FirstName, string Surname)>> FetchPeopleByRowKeysBatch(IEnumerable<string> personRowKeys)
         {
-            var result = new Dictionary<string, (string FirstName, string Surname)>(StringComparer.OrdinalIgnoreCase);
-            var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
-
-                await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
-                {
-                    var firstName = entity.GetString("FirstName") ?? "";
-                    var surname = entity.GetString("Surname") ?? "";
-                    result[entity.RowKey] = (firstName, surname);
-                }
-            }
-
-            return result;
+            var people = await _batchService.BatchFetchPeopleDetailsAsync(personRowKeys);
+            return people.ToDictionary(
+                kvp => kvp.Key,
+                kvp => (kvp.Value.FirstName, kvp.Value.Surname),
+                StringComparer.OrdinalIgnoreCase);
         }
     }
 }

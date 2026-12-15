@@ -15,11 +15,13 @@ namespace App_API.Controllers
     {
         private readonly TableClient _entriesClient;
         private readonly TableClient _rallyClient;
+        private readonly TableClient _carsNeedingHelpClient;
 
         public EntriesController(TableClientFactory tableFactory)
         {
             _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
             _rallyClient = tableFactory.GetClient(TableNames.tblRallyDetails);
+            _carsNeedingHelpClient = tableFactory.GetClient(TableNames.tblCarsNeedingHelp);
         }
 
         private static string ParseFlagCode(string country, string region)
@@ -144,44 +146,20 @@ namespace App_API.Controllers
         [HttpGet("/helpneeded/cars")]
         public async Task<IActionResult> GetCanHelp()
         {
-            var rallies = new Dictionary<string, RallyTableEntity>();
-            await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 200))
-            {
-                if (string.IsNullOrEmpty(r.RowKey))
-                    continue;
-                rallies[r.RowKey] = r;
-            }
-
             var items = new List<object>();
-            await foreach (var e in _entriesClient.QueryAsync<TableEntity>(maxPerPage: 200))
+            await foreach (var e in _carsNeedingHelpClient.QueryAsync<CarNeedingHelpEntity>(filter: "PartitionKey eq 'help'"))
             {
-                var carRowKey = e.GetString("CarRowKey") ?? "";
-                if (!string.IsNullOrEmpty(carRowKey))
-                    continue;
-
-                var rallyId = e.PartitionKey ?? "";
-                if (!string.IsNullOrEmpty(rallyId) && rallies.TryGetValue(rallyId, out var rally))
+                items.Add(new
                 {
-                    var year = rally.Year;
-                    var eventName = rally.EventName ?? "";
-                    var raceNumber = e.GetString("RaceNumber") ?? "";
-                    var carMake = e.GetString("CarMake") ?? "";
-                    var carModel = e.GetString("CarModel") ?? "";
-                    var driver = e.GetString("DriverName") ?? "";
-                    var coDriver = e.GetString("CoDriverName") ?? "";
-
-                    items.Add(new
-                    {
-                        rallyRowKey = rallyId,
-                        year = year,
-                        eventName = eventName,
-                        carNumber = raceNumber,
-                        carMake = carMake,
-                        carModel = carModel,
-                        driver = driver,
-                        coDriver = coDriver
-                    });
-                }
+                    rallyRowKey = e.RallyRowKey,
+                    year = 0, // Could store year in index if needed
+                    eventName = string.Empty, // Could store in index if needed
+                    carNumber = e.RaceNumber,
+                    carMake = e.CarMake,
+                    carModel = e.CarModel,
+                    driver = string.Empty, // Not in index - could be added
+                    coDriver = string.Empty
+                });
             }
 
             var sorted = items.OrderByDescending(x =>

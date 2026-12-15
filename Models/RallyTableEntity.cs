@@ -4,6 +4,7 @@ namespace App_API.Models
     {
         public int Year { get; set; }
         public string EventName { get; set; }
+        public string EventNameLower { get; set; } = string.Empty;
         public DateTime EventDate { get; set; }
         public string OrganisingClubs { get; set; }
         public double CompetitiveDistanceKm { get; set; }

@@ -9,7 +9,7 @@ namespace App_API.Controllers
 {
     [AllowAnonymous]
     [Route("people")]
-    public class PeopleController : ControllerBase
+    public class PeopleController : CachedControllerBase
     {
         private readonly TableClient _personIndexClient;
         private readonly TableClient _peopleClient;
@@ -104,7 +104,16 @@ namespace App_API.Controllers
                 .Take(pageSize)
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            var response = new { count = totalCount, items = pagedItems };
+
+            // People directory is reference data
+            // We need entities for ETag - use the person index entries we fetched
+            var indexEntities = new List<TableEntity>();
+            await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.Eq("Role", filterRole)))
+            {
+                indexEntities.Add(e);
+            }
+            return CachedResult(response, indexEntities, isLiveData: false);
         }
 
         /// <summary>

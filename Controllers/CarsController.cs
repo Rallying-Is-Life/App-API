@@ -8,7 +8,7 @@ using App_API.Utilities;
 
 namespace App_API.Controllers
 {
-    public class CarsController : ControllerBase
+    public class CarsController : CachedControllerBase
     {
         private readonly TableClient _carClient;
 
@@ -19,7 +19,7 @@ namespace App_API.Controllers
 
         [HttpGet("/cars")]
         [AllowAnonymous]
-        public async Task<ActionResult> Get(
+        public async Task<IActionResult> Get(
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 20,
             [FromQuery] string? q = null,
@@ -89,7 +89,10 @@ namespace App_API.Controllers
                 .OrderBy(c => c.Make + " " + c.Model + " " + c.VRM)
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            var response = new { count = totalCount, items = pagedItems };
+
+            // Cars list is reference data (rarely changes)
+            return CachedResult(response, items, isLiveData: false);
         }
 
         private static string GetNextChar(string s)

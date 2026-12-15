@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace App_API.Controllers
 {
-    public class RescueController : ControllerBase
+    public class RescueController : CachedControllerBase
     {
         private readonly TableClient _rescueClient;
 
@@ -18,7 +18,7 @@ namespace App_API.Controllers
 
         [HttpGet("/rescue")]
         [AllowAnonymous]
-        public async Task<ActionResult> Get(
+        public async Task<IActionResult> Get(
             int page = 1,
             int pageSize = 20,
             string? q = null,
@@ -62,7 +62,10 @@ namespace App_API.Controllers
                 .Take(pageSize)
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            var response = new { count = totalCount, items = pagedItems };
+
+            // Rescue units are reference data
+            return CachedResult(response, list, isLiveData: false);
         }
     }
 }

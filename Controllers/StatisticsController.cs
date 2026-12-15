@@ -12,7 +12,7 @@ namespace App_API.Controllers
 {
     [Route("statistics")]
     [AllowAnonymous]
-    public class StatisticsController : ControllerBase
+    public class StatisticsController : CachedControllerBase
     {
         private readonly TableClient _rallyClient;
         private readonly TableClient _leaderboardClient;
@@ -288,7 +288,10 @@ namespace App_API.Controllers
             };
 
             _cache.Set(CacheKey, response, CacheTtl);
-            return Ok(response);
+
+            // Statistics are reference data (computed from historical data)
+            // Use overload that generates ETag from response data
+            return CachedResult(response, isLiveData: false);
         }
 
         private static CategoryStats BuildCategoryStats(IEnumerable<PersonAggregator> stats)

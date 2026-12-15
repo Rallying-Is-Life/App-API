@@ -12,7 +12,7 @@ namespace App_API.Controllers
 {
     [Route("leaderboard")]
     [AllowAnonymous]
-    public class LeaderboardController : ControllerBase
+    public class LeaderboardController : CachedControllerBase
     {
         private static readonly JsonSerializerOptions JsonOpts = new()
         {
@@ -224,7 +224,13 @@ namespace App_API.Controllers
                 });
             }
 
-            return Ok(new { rallyRowKey = id, count = items.Count, items });
+            var response = new { rallyRowKey = id, count = items.Count, items };
+
+            // Determine if this is live data (rally not completed)
+            var isLive = leaderboard.Any(l => l.Status != "Finished");
+
+            // Use cached result with ETag from leaderboard entities
+            return CachedResult(response, leaderboard, isLiveData: isLive);
         }
 
         // GET /leaderboard/entrant?id=<rallyRowKey>&entrantId=<e>
@@ -480,7 +486,12 @@ namespace App_API.Controllers
                 });
             }
 
-            return Ok(new { stageSequence = stageSeq, stageName, items });
+            var response = new { stageSequence = stageSeq, stageName, items };
+
+            // Stage results are live if any entrant hasn't finished
+            var isLive = ranked.Any(r => r.Result.Status != "Finished");
+
+            return CachedResult(response, stageResults, isLiveData: isLive);
         }
 
         // GET /leaderboard/retirements?id=<rallyRowKey>[&classId=<classId>]
@@ -549,7 +560,10 @@ namespace App_API.Controllers
                 });
             }
 
-            return Ok(new { rallyRowKey = id, count = items.Count, items });
+            var response = new { rallyRowKey = id, count = items.Count, items };
+
+            // Retirements are live data (rally in progress)
+            return CachedResult(response, leaderboard, isLiveData: true);
         }
     }
 }

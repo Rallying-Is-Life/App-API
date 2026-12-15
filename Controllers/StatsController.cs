@@ -7,7 +7,7 @@ using System.Collections.Generic;
 
 namespace App_API.Controllers
 {
-    public class StatsController : ControllerBase
+    public class StatsController : CachedControllerBase
     {
         private readonly TableClient _clubClient;
         private readonly TableClient _rallyClient;
@@ -74,7 +74,7 @@ namespace App_API.Controllers
                 coDriverPersonKeys.Add(e.PartitionKey);
             }
 
-            return Ok(new
+            var response = new
             {
                 clubs = C,
                 rallies = R,
@@ -84,7 +84,10 @@ namespace App_API.Controllers
                 recoveryUnits = recovery,
                 drivers = driverPersonKeys.Count,
                 coDrivers = coDriverPersonKeys.Count
-            });
+            };
+
+            // Stats are reference data (aggregated, rarely changes)
+            return CachedResult(response, isLiveData: false);
         }
     }
 }

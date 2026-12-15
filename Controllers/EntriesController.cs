@@ -120,7 +120,24 @@ namespace App_API.Controllers
                 .ThenBy(e => e.GetString("DriverName") ?? "")
                 .ToList();
 
-            var response = new { rallyRowKey = id, count = sorted.Count, items = sorted };
+            // Transform to DTO expected by FrontEnd
+            var items = sorted.Select(e => new
+            {
+                carNumber = e.GetString("RaceNumber") ?? "",
+                driver = e.GetString("DriverName") ?? "",
+                coDriver = e.GetString("CoDriverName") ?? "",
+                car = new
+                {
+                    logoUrl = BuildCarLogoUrl(e.GetString("CarMake") ?? ""),
+                    make = e.GetString("CarMake") ?? "",
+                    model = e.GetString("CarModel") ?? ""
+                },
+                registration = e.GetString("VRM") ?? "",
+                raceClass = e.GetString("RaceClass") ?? "",
+                startingOrder = e.GetInt32("StartingOrder")
+            }).ToList();
+
+            var response = new { rallyRowKey = id, count = items.Count, items };
 
             // Seeded entries for a rally are reference data
             return CachedResult(response, isLiveData: false);

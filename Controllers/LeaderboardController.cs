@@ -294,21 +294,45 @@ namespace App_API.Controllers
             FilterInputValidator.ValidateGuid("entrantId", entrantId);
 
             // Get stage results for this entrant (RowKey = {entrantId}_{stageSequence:D3}_{type})
-            var filter = ODataFilter.And(
-                ODataFilter.PartitionKeyEq(id),
-                ODataFilter.Ge("RowKey", entrantId + "_"),
-                ODataFilter.Lt("RowKey", entrantId + "~")
-            );
-            var stageResults = new List<StageResultEntity>();
-            await foreach (var entity in _stageResultsClient.QueryAsync<StageResultEntity>(filter: filter, maxPerPage: 200))
-            {
-                stageResults.Add(entity);
-            }
+                        var filter = ODataFilter.And(
+                            ODataFilter.PartitionKeyEq(id),
+                            ODataFilter.Ge("RowKey", entrantId + "_"),
+                            ODataFilter.Lt("RowKey", entrantId + "~")
+                        );
+                        var stageResults = new List<StageResultEntity>();
+                        await foreach (var entity in _stageResultsClient.QueryAsync<StageResultEntity>(filter: filter, maxPerPage: 200))
+                        {
+                            stageResults.Add(entity);
+                        }
 
-            _logger.LogInformation("GetEntrantDetail: rally={RallyRowKey} entrant={EntrantId} stageResults queried={Count}", id, entrantId, stageResults.Count);
+                        _logger.LogInformation("GetEntrantDetail: rally={RallyRowKey} entrant={EntrantId} stageResults queried={Count} filter=PartitionKeyEq({Id}) and RowKey ge {EntrantId}_ and lt {EntrantId}~", id, entrantId, stageResults.Count, id, entrantId, entrantId);
 
-            // Sort by StageSequence (numeric)
-            stageResults = stageResults.OrderBy(s => s.StageSequenceInt).ToList();
+                        // Fallback: if no results with range filter, try querying all stage results for rally and filter in memory
+                        if (stageResults.Count == 0)
+                        {
+                            _logger.LogWarning("GetEntrantDetail: No results with range filter, trying fallback query for rally={RallyRowKey} entrant={EntrantId}", id, entrantId);
+                            var fallbackFilter = ODataFilter.PartitionKeyEq(id);
+                            await foreach (var entity in _stageResultsClient.QueryAsync<StageResultEntity>(filter: fallbackFilter, maxPerPage: 500))
+                            {
+                                if (entity.RowKey.StartsWith(entrantId + "_", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    stageResults.Add(entity);
+                                }
+                            }
+                            _logger.LogInformation("GetEntrantDetail fallback: rally={RallyRowKey} entrant={EntrantId} stageResults found={Count}", id, entrantId, stageResults.Count);
+                        }
+
+                        // Debug: also query without the RowKey range to see if entities exist
+                        var debugFilter = ODataFilter.PartitionKeyEq(id);
+                        var debugResults = new List<StageResultEntity>();
+                        await foreach (var entity in _stageResultsClient.QueryAsync<StageResultEntity>(filter: debugFilter, maxPerPage: 5))
+                        {
+                            debugResults.Add(entity);
+                        }
+                        _logger.LogInformation("GetEntrantDetail DEBUG: rally={RallyRowKey} all stage results sample (first 5): {Sample}", id, string.Join(", ", debugResults.Select(e => e.RowKey)));
+
+                        // Sort by StageSequence (numeric)
+                        stageResults = stageResults.OrderBy(s => s.StageSequenceInt).ToList();
 
             // Get rally stages for stage names
             var stagesDict = new Dictionary<int, (string StageName, string StageType, double? BogeyTimeSeconds, double? MaxTimeSeconds)>();

@@ -50,7 +50,8 @@ namespace App_API.Controllers
             if (_cache.TryGetValue(CacheKey, out LeaderboardsResponse? cached))
             {
                 _logger.LogDebug("Returning cached leaderboards");
-                return Ok(cached);
+                // Use CachedResult to ensure ETag and Cache-Control headers are set
+                return CachedResult(cached, isLiveData: false);
             }
 
             _logger.LogInformation("Computing leaderboards from table storage");

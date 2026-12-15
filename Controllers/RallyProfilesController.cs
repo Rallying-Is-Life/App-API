@@ -268,82 +268,26 @@ namespace App_API.Controllers
             var entrantIds = stageResults.Select(s => s.RowKey.Split('_')[0]).Distinct().ToList();
             var entries = await FetchEntriesBatch(rallyId, entrantIds);
 
-            // Sort by TimeSeconds asc (null last)
-            var sorted = stageResults
-                .Where(s => entries.ContainsKey(s.RowKey.Split('_')[0]))
-                .OrderBy(s => s.TimeSeconds ?? int.MaxValue)
-                .ToList();
+            // Use shared StagePositionCalculator for consistent ranking (dense ranking, ties by RowKey)
+            var ranked = StagePositionCalculator.Rank(stageResults, entries);
 
-            // Compute class positions within each class (dense ranking)
-            var classPositions = new Dictionary<string, int>();
-            foreach (var sr in sorted)
-            {
-                var eid = sr.RowKey.Split('_')[0];
-                if (!entries.TryGetValue(eid, out var entry) || string.IsNullOrEmpty(entry.RaceClass))
-                    continue;
-
-                var classKey = $"{entry.RaceClass}|{sr.RowKey}";
-                if (!classPositions.ContainsKey(classKey))
-                {
-                    int classPos = 1;
-                    foreach (var other in sorted)
-                    {
-                        var otherEid = other.RowKey.Split('_')[0];
-                        if (!entries.TryGetValue(otherEid, out var otherEntry) || otherEntry.RaceClass != entry.RaceClass)
-                            continue;
-                        if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value < sr.TimeSeconds.Value)
-                            classPos++;
-                        else if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value == sr.TimeSeconds.Value && other.RowKey.CompareTo(sr.RowKey) < 0)
-                            classPos++;
-                    }
-                    classPositions[classKey] = classPos;
-                }
-            }
-
-            // Compute overall positions (dense ranking)
             var items = new List<StageLeaderboardItem>();
-            int position = 0;
-            double? previousTime = null;
-
-            foreach (var sr in sorted)
+            foreach (var r in ranked)
             {
-                var eid = sr.RowKey.Split('_')[0];
-                entries.TryGetValue(eid, out var entry);
+                entries.TryGetValue(r.EntrantId, out var entry);
                 if (entry == null) continue;
-
-                // Overall position
-                if (sr.TimeSeconds.HasValue)
-                {
-                    if (previousTime.HasValue && sr.TimeSeconds.Value == previousTime.Value)
-                    {
-                        // Tied - same position as previous
-                    }
-                    else
-                    {
-                        position = items.Count + 1;
-                    }
-                }
-                else
-                {
-                    // No time (DNS/DNF) - position after all timed entries
-                    position = items.Count + 1;
-                }
-                previousTime = sr.TimeSeconds;
-
-                var classKey = entry.RaceClass != null ? $"{entry.RaceClass}|{sr.RowKey}" : "";
-                classPositions.TryGetValue(classKey, out var classPosition);
 
                 items.Add(new StageLeaderboardItem
                 {
-                    OverallPosition = position,
-                    ClassPosition = classPosition > 0 ? classPosition : 0,
-                    EntrantId = eid,
+                    OverallPosition = r.OverallPosition,
+                    ClassPosition = r.ClassPosition ?? 0,
+                    EntrantId = r.EntrantId,
                     DriverName = entry.DriverName,
                     CoDriverName = entry.CoDriverName,
                     RaceNumber = entry.RaceNumber,
                     RaceClass = entry.RaceClass,
-                    TimeSeconds = sr.TimeSeconds,
-                    Status = sr.Status
+                    TimeSeconds = r.Result.TimeSeconds,
+                    Status = r.Result.Status
                 });
             }
 

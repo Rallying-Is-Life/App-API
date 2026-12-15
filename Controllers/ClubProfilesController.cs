@@ -58,7 +58,7 @@ namespace App_API.Controllers
             {
                 var rallyName = rallyRowKey;
                 int rallyYear = 0;
-                DateTimeOffset eventDate = DateTime.Now;
+                DateTime eventDate = DateTime.Now;
 
                 if (rallyEntities.TryGetValue(rallyRowKey, out var rallyEntity))
                 {

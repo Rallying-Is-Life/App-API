@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using System.Linq;
 using System.Xml;
+using App_API.Utilities;
 
 namespace App_API.Controllers
 {
@@ -261,19 +262,9 @@ namespace App_API.Controllers
             if (stageResults.Count == 0)
                 return new List<StageLeaderboardItem>();
 
-            // Get entries for driver/co-driver/car info
+            // Get entries for driver/co-driver/car info - BATCH FETCH
             var entrantIds = stageResults.Select(s => s.RowKey.Split('_')[0]).Distinct().ToList();
-            var entries = new Dictionary<string, EventEntryTableEntity>();
-            foreach (var eid in entrantIds)
-            {
-                try
-                {
-                    var resp = await _entriesClient.GetEntityIfExistsAsync<EventEntryTableEntity>(rallyId, eid);
-                    if (resp.HasValue)
-                        entries[eid] = resp.Value;
-                }
-                catch { }
-            }
+            var entries = await FetchEntriesBatch(rallyId, entrantIds);
 
             // Sort by TimeSeconds asc (null last)
             var sorted = stageResults
@@ -355,6 +346,37 @@ namespace App_API.Controllers
             }
 
             return items;
+        }
+
+        /// <summary>
+        /// Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
+        /// Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
+        /// </summary>
+        private async Task<Dictionary<string, EventEntryTableEntity>> FetchEntriesBatch(string partitionKey, IEnumerable<string> entrantIds)
+        {
+            var result = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
+            var keys = entrantIds.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
+            if (keys.Count == 0)
+                return result;
+
+            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
+            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
+            // we can fit roughly 50 keys per filter safely.
+            const int batchSize = 50;
+
+            for (int i = 0; i < keys.Count; i += batchSize)
+            {
+                var batch = keys.Skip(i).Take(batchSize).ToList();
+                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(partitionKey), ODataFilter.Or(rowKeyFilters.ToArray()));
+
+                await foreach (var entity in _entriesClient.QueryAsync<EventEntryTableEntity>(filter: filter))
+                {
+                    result[entity.RowKey] = entity;
+                }
+            }
+
+            return result;
         }
 
         private async Task<int> GetEntryCount(string rallyRowKey)

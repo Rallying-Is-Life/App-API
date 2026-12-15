@@ -51,117 +51,164 @@ namespace App_API.Controllers
 
             // Get person's events from index
             var events = new List<object>();
-
+            var personIndexEntries = new List<TableEntity>();
             await foreach (var idx in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(id)))
+            {
+                personIndexEntries.Add(idx);
+            }
+
+            if (personIndexEntries.Count == 0)
+            {
+                return Ok(new
+                {
+                    personRowKey = id,
+                    firstName = firstName,
+                    surname = surname,
+                    nationality = displayNat,
+                    flagCode = flagCode,
+                    events = events
+                });
+            }
+
+            // Collect all eventRowKeys for batched entry fetch
+            var eventRowKeys = personIndexEntries.Select(idx => idx.RowKey ?? "").Where(rk => !string.IsNullOrEmpty(rk)).Distinct().ToList();
+
+            // Batch fetch entries
+            var entries = await FetchEntriesBatch(eventRowKeys);
+
+            // Collect rallyRowKeys for batched leaderboard fetch
+            var rallyRowKeys = new HashSet<string>();
+            foreach (var entry in entries.Values)
+            {
+                if (!string.IsNullOrEmpty(entry.PartitionKey))
+                    rallyRowKeys.Add(entry.PartitionKey);
+            }
+
+            // Batch fetch leaderboard entries
+            var leaderboardEntries = await FetchLeaderboardBatch(rallyRowKeys, eventRowKeys);
+
+            // Collect carRowKeys for batched car fetch (only for entries with empty VRM)
+            var carRowKeys = new HashSet<string>();
+            foreach (var entry in entries.Values)
+            {
+                var carVrm = entry.GetString("VRM") ?? "";
+                if (string.IsNullOrEmpty(carVrm))
+                {
+                    var carRowKey = entry.GetString("CarRowKey") ?? "";
+                    if (!string.IsNullOrEmpty(carRowKey))
+                        carRowKeys.Add(carRowKey);
+                }
+            }
+
+            // Batch fetch cars
+            var cars = await FetchCarsBatch(carRowKeys);
+
+            // Collect partner person RowKeys for batched people fetch
+            var partnerRowKeys = new HashSet<string>();
+            foreach (var idx in personIndexEntries)
+            {
+                var role = idx.GetString("Role") ?? "";
+                var eventRowKey = idx.RowKey ?? "";
+                if (entries.TryGetValue(eventRowKey, out var entry))
+                {
+                    if (role.Equals("Driver", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var coDriverRowKey = entry.GetString("CoDriverPersonRowKey") ?? "";
+                        if (!string.IsNullOrEmpty(coDriverRowKey))
+                            partnerRowKeys.Add(coDriverRowKey);
+                    }
+                    else if (role.Equals("CoDriver", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var driverRowKey = entry.GetString("DriverPersonRowKey") ?? "";
+                        if (!string.IsNullOrEmpty(driverRowKey))
+                            partnerRowKeys.Add(driverRowKey);
+                    }
+                }
+            }
+
+            // Batch fetch partner people
+            var partnerPeople = await FetchPeopleByRowKeysBatch(partnerRowKeys);
+
+            // Build events list using batched data
+            foreach (var idx in personIndexEntries)
             {
                 var eventRowKey = idx.RowKey ?? "";
                 var role = idx.GetString("Role") ?? "";
                 var eventYear = idx.GetInt32("EventYear") ?? 0;
                 var eventName = idx.GetString("EventName") ?? "";
 
-                // Get entry details for car info and partner
+                // Get entry details from batched data
                 string carMake = "", carModel = "", carVrm = "", partnerName = "";
                 string rallyRowKey = "";
+                string status = "";
+                int? overallPosition = null;
+                int? classPosition = null;
 
-                FilterInputValidator.ValidateGuid("eventRowKey", eventRowKey);
-                await foreach (var entry in _entriesClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(eventRowKey)))
+                if (entries.TryGetValue(eventRowKey, out var entry))
                 {
                     rallyRowKey = entry.PartitionKey ?? "";
                     carMake = entry.GetString("CarMake") ?? "";
                     carModel = entry.GetString("CarModel") ?? "";
                     carVrm = entry.GetString("VRM") ?? "";
 
-                    // Fallback: if entry VRM is empty, get from tblCars via CarRowKey
+                    // Fallback: if entry VRM is empty, get from batched cars
                     if (string.IsNullOrEmpty(carVrm))
                     {
                         var carRowKey = entry.GetString("CarRowKey") ?? "";
-                        if (!string.IsNullOrEmpty(carRowKey))
+                        if (!string.IsNullOrEmpty(carRowKey) && cars.TryGetValue(carRowKey, out var carVrmFromBatch))
                         {
-                            FilterInputValidator.ValidateGuid("carRowKey", carRowKey);
-                            await foreach (var car in _carsClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(carRowKey), maxPerPage: 1))
-                            {
-                                carVrm = car.GetString("VRM") ?? "";
-                                break;
-                            }
+                            carVrm = carVrmFromBatch;
                         }
                     }
 
-                    // Get leaderboard data for this entrant
-                    string status = "";
-                    int? overallPosition = null;
-                    int? classPosition = null;
+                    // Get leaderboard data from batched data
 
-                    if (!string.IsNullOrEmpty(rallyRowKey))
+                    if (!string.IsNullOrEmpty(rallyRowKey) &&
+                        leaderboardEntries.TryGetValue($"{rallyRowKey}_{eventRowKey}", out var lb))
                     {
-                        FilterInputValidator.ValidateGuid("rallyRowKey", rallyRowKey);
-                        FilterInputValidator.ValidateGuid("eventRowKey", eventRowKey);
-                        await foreach (var lb in _leaderboardClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyAndRowKey(rallyRowKey, eventRowKey), maxPerPage: 1))
+                        status = lb.GetString("Status") ?? "";
+                        if (string.Equals(status, "Finished", StringComparison.OrdinalIgnoreCase))
                         {
-                            status = lb.GetString("Status") ?? "";
-                            // Only return positions for finishers
-                            if (string.Equals(status, "Finished", StringComparison.OrdinalIgnoreCase))
-                            {
-                                overallPosition = lb.GetInt32("OverallPosition");
-                                classPosition = lb.GetInt32("ClassPosition");
-                            }
-                            break;
+                            overallPosition = lb.GetInt32("OverallPosition");
+                            classPosition = lb.GetInt32("ClassPosition");
                         }
                     }
 
+                    // Get partner name from batched people
                     if (role.Equals("Driver", StringComparison.OrdinalIgnoreCase))
                     {
                         var coDriverRowKey = entry.GetString("CoDriverPersonRowKey") ?? "";
-                        if (!string.IsNullOrEmpty(coDriverRowKey))
+                        if (!string.IsNullOrEmpty(coDriverRowKey) &&
+                            partnerPeople.TryGetValue(coDriverRowKey, out var coDriver))
                         {
-                            FilterInputValidator.ValidateGuid("coDriverRowKey", coDriverRowKey);
-                            TableEntity coDriverEntity = null;
-                            await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(coDriverRowKey), maxPerPage: 1))
-                            {
-                                coDriverEntity = p;
-                                break;
-                            }
-                            if (coDriverEntity != null)
-                            {
-                                partnerName = $"{coDriverEntity.GetString("FirstName") ?? ""} {coDriverEntity.GetString("Surname") ?? ""}".Trim();
-                            }
+                            partnerName = $"{coDriver.FirstName} {coDriver.Surname}".Trim();
                         }
                     }
                     else if (role.Equals("CoDriver", StringComparison.OrdinalIgnoreCase))
                     {
                         var driverRowKey = entry.GetString("DriverPersonRowKey") ?? "";
-                        if (!string.IsNullOrEmpty(driverRowKey))
+                        if (!string.IsNullOrEmpty(driverRowKey) &&
+                            partnerPeople.TryGetValue(driverRowKey, out var driver))
                         {
-                            FilterInputValidator.ValidateGuid("driverRowKey", driverRowKey);
-                            TableEntity driverEntity = null;
-                            await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(driverRowKey), maxPerPage: 1))
-                            {
-                                driverEntity = p;
-                                break;
-                            }
-                            if (driverEntity != null)
-                            {
-                                partnerName = $"{driverEntity.GetString("FirstName") ?? ""} {driverEntity.GetString("Surname") ?? ""}".Trim();
-                            }
+                            partnerName = $"{driver.FirstName} {driver.Surname}".Trim();
                         }
                     }
-
-                    events.Add(new
-                    {
-                        year = eventYear,
-                        rallyName = eventName,
-                        rallyRowKey = rallyRowKey,
-                        role = role,
-                        partnerName = partnerName,
-                        carMake = carMake,
-                        carModel = carModel,
-                        carVrm = carVrm,
-                        status = status,
-                        overallPosition = overallPosition,
-                        classPosition = classPosition
-                    });
-
-                    break; // Only one entry per eventRowKey
                 }
+
+                events.Add(new
+                {
+                    year = eventYear,
+                    rallyName = eventName,
+                    rallyRowKey = rallyRowKey,
+                    role = role,
+                    partnerName = partnerName,
+                    carMake = carMake,
+                    carModel = carModel,
+                    carVrm = carVrm,
+                    status = status,
+                    overallPosition = overallPosition,
+                    classPosition = classPosition
+                });
             }
 
             // Sort events by year descending, then rally name
@@ -176,6 +223,127 @@ namespace App_API.Controllers
                 flagCode = flagCode,
                 events = events
             });
+        }
+
+        /// <summary>
+        /// Batch fetches event entries by RowKey (eventRowKey) using chunked OR filters.
+        /// Returns a dictionary keyed by eventRowKey for O(1) lookup.
+        /// </summary>
+        private async Task<Dictionary<string, TableEntity>> FetchEntriesBatch(IEnumerable<string> eventRowKeys)
+        {
+            var result = new Dictionary<string, TableEntity>(StringComparer.OrdinalIgnoreCase);
+            var keys = eventRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
+            if (keys.Count == 0)
+                return result;
+
+            const int batchSize = 50;
+
+            for (int i = 0; i < keys.Count; i += batchSize)
+            {
+                var batch = keys.Skip(i).Take(batchSize).ToList();
+                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
+
+                await foreach (var entity in _entriesClient.QueryAsync<TableEntity>(filter: filter))
+                {
+                    result[entity.RowKey] = entity;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Batch fetches leaderboard entities by composite key (rallyRowKey + eventRowKey).
+        /// Returns a dictionary keyed by "{rallyRowKey}_{eventRowKey}".
+        /// </summary>
+        private async Task<Dictionary<string, TableEntity>> FetchLeaderboardBatch(IEnumerable<string> rallyRowKeys, IEnumerable<string> eventRowKeys)
+        {
+            var result = new Dictionary<string, TableEntity>(StringComparer.OrdinalIgnoreCase);
+            var rallyKeys = rallyRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
+            var eventKeys = eventRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
+
+            if (rallyKeys.Count == 0 || eventKeys.Count == 0)
+                return result;
+
+            // For each rally, batch fetch its entrant leaderboard entries
+            foreach (var rallyKey in rallyKeys)
+            {
+                const int batchSize = 50;
+
+                for (int i = 0; i < eventKeys.Count; i += batchSize)
+                {
+                    var batch = eventKeys.Skip(i).Take(batchSize).ToList();
+                    var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                    var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(rallyKey), ODataFilter.Or(rowKeyFilters.ToArray()));
+
+                    await foreach (var entity in _leaderboardClient.QueryAsync<TableEntity>(filter: filter))
+                    {
+                        result[$"{entity.PartitionKey}_{entity.RowKey}"] = entity;
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Batch fetches cars by RowKey using chunked OR filters.
+        /// Returns a dictionary keyed by carRowKey.
+        /// </summary>
+        private async Task<Dictionary<string, string>> FetchCarsBatch(IEnumerable<string> carRowKeys)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var keys = carRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
+            if (keys.Count == 0)
+                return result;
+
+            const int batchSize = 50;
+
+            for (int i = 0; i < keys.Count; i += batchSize)
+            {
+                var batch = keys.Skip(i).Take(batchSize).ToList();
+                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
+
+                await foreach (var entity in _carsClient.QueryAsync<TableEntity>(filter: filter))
+                {
+                    var vrm = entity.GetString("VRM") ?? "";
+                    result[entity.RowKey] = vrm;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Batch fetches person details (FirstName, Surname) by RowKey using chunked OR filters.
+        /// Returns a dictionary keyed by personRowKey for O(1) lookup.
+        /// </summary>
+        private async Task<Dictionary<string, (string FirstName, string Surname)>> FetchPeopleByRowKeysBatch(IEnumerable<string> personRowKeys)
+        {
+            var result = new Dictionary<string, (string FirstName, string Surname)>(StringComparer.OrdinalIgnoreCase);
+            var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
+            if (keys.Count == 0)
+                return result;
+
+            const int batchSize = 50;
+
+            for (int i = 0; i < keys.Count; i += batchSize)
+            {
+                var batch = keys.Skip(i).Take(batchSize).ToList();
+                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
+                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
+
+                await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
+                {
+                    var firstName = entity.GetString("FirstName") ?? "";
+                    var surname = entity.GetString("Surname") ?? "";
+                    result[entity.RowKey] = (firstName, surname);
+                }
+            }
+
+            return result;
         }
     }
 }

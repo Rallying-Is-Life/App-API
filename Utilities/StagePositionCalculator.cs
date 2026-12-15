@@ -1,4 +1,6 @@
 using App_API.Models;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace App_API.Utilities
 {
@@ -37,56 +39,34 @@ namespace App_API.Utilities
                              .ThenBy(r => r.Result.RowKey, StringComparer.Ordinal)
                              .ToList();
 
-            var timedCount = sorted.Count(r => r.Result.TimeSeconds.HasValue);
-
             var result = new List<RankedRow>(sorted.Count);
-            var untimedOrdinal = 0;
-            string? previousTimeKey = null;
-            var previousPosition = 0;
 
-            for (var i = 0; i < sorted.Count; i++)
+            // --- Overall position (dense ranking) ---
+            // Single pass: track previous time and position
+            var previousTime = (double?)null;
+            var overallPosition = 0;
+            var timedSeen = 0;
+
+            foreach (var (sr, entrantId, cls) in sorted)
             {
-                var (sr, entrantId, cls) = sorted[i];
-                int overallPosition;
                 if (sr.TimeSeconds.HasValue)
                 {
-                    var timeKey = sr.TimeSeconds.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-                    if (previousTimeKey == timeKey)
+                    timedSeen++;
+                    if (previousTime.HasValue && sr.TimeSeconds.Value == previousTime.Value)
                     {
-                        overallPosition = previousPosition; // tie - dense ranking
+                        // Tie - same overall position as previous
                     }
                     else
                     {
-                        overallPosition = sorted.Count(s => s.Result.TimeSeconds.HasValue
-                                && s.Result.TimeSeconds.Value < sr.TimeSeconds.Value) + 1;
-                        previousTimeKey = timeKey;
-                        previousPosition = overallPosition;
+                        // New time - position = count of distinct better times + 1
+                        overallPosition = timedSeen;
                     }
+                    previousTime = sr.TimeSeconds;
                 }
                 else
                 {
-                    overallPosition = timedCount + 1 + untimedOrdinal;
-                    untimedOrdinal++;
-                }
-
-                int? classPosition = null;
-                if (!string.IsNullOrEmpty(cls))
-                {
-                    var classPos = 1;
-                    foreach (var other in sorted)
-                    {
-                        if (!string.Equals(other.Class, cls, StringComparison.Ordinal))
-                            continue;
-                        if (other.Result.TimeSeconds.HasValue && sr.TimeSeconds.HasValue)
-                        {
-                            if (other.Result.TimeSeconds.Value < sr.TimeSeconds.Value)
-                                classPos++;
-                            else if (other.Result.TimeSeconds.Value == sr.TimeSeconds.Value
-                                     && string.CompareOrdinal(other.Result.RowKey, sr.RowKey) < 0)
-                                classPos++;
-                        }
-                    }
-                    classPosition = classPos;
+                    // Untimed - position after all timed entries
+                    overallPosition = timedSeen + 1 + (overallPosition - timedSeen);
                 }
 
                 result.Add(new RankedRow
@@ -94,11 +74,70 @@ namespace App_API.Utilities
                     Result = sr,
                     EntrantId = entrantId,
                     OverallPosition = overallPosition,
-                    ClassPosition = classPosition
+                    ClassPosition = null // Will fill in below
                 });
             }
 
+            // --- Class position (ordinal ranking per class with RowKey tie-breaker) ---
+            // Group by class, then for each entrant count how many in same class are ahead
+            var classGroups = result
+                .Where(r => !string.IsNullOrEmpty(GetClass(r.EntrantId, sorted)))
+                .GroupBy(r => GetClass(r.EntrantId, sorted)!)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            foreach (var classGroup in classGroups.Values)
+            {
+                foreach (var ranked in classGroup)
+                {
+                    int classPos = 1;
+                    foreach (var other in classGroup)
+                    {
+                        if (other.EntrantId == ranked.EntrantId) continue;
+                        if (other.Result.TimeSeconds.HasValue && ranked.Result.TimeSeconds.HasValue)
+                        {
+                            if (other.Result.TimeSeconds.Value < ranked.Result.TimeSeconds.Value)
+                                classPos++;
+                            else if (other.Result.TimeSeconds.Value == ranked.Result.TimeSeconds.Value
+                                     && string.CompareOrdinal(other.Result.RowKey, ranked.Result.RowKey) < 0)
+                                classPos++;
+                        }
+                        else if (!other.Result.TimeSeconds.HasValue && ranked.Result.TimeSeconds.HasValue)
+                        {
+                            // other is untimed, ranked is timed -> other is behind, don't count
+                        }
+                        else if (other.Result.TimeSeconds.HasValue && !ranked.Result.TimeSeconds.HasValue)
+                        {
+                            // other is timed, ranked is untimed -> other is ahead
+                            classPos++;
+                        }
+                        // both untimed: tie broken by RowKey in original, but original didn't handle this case
+                        // both untimed -> don't increment (they tie)
+                    }
+
+                    // Update the ClassPosition in the main result list
+                    var mainIdx = result.FindIndex(r => r.EntrantId == ranked.EntrantId);
+                    if (mainIdx >= 0)
+                    {
+                        var updated = result[mainIdx];
+                        updated = new RankedRow
+                        {
+                            Result = updated.Result,
+                            EntrantId = updated.EntrantId,
+                            OverallPosition = updated.OverallPosition,
+                            ClassPosition = classPos
+                        };
+                        result[mainIdx] = updated;
+                    }
+                }
+            }
+
             return result;
+        }
+
+        private static string? GetClass(string entrantId, List<(StageResultEntity Result, string EntrantId, string? Class)> sorted)
+        {
+            var match = sorted.FirstOrDefault(r => r.EntrantId == entrantId);
+            return match.Class;
         }
     }
 }

@@ -401,7 +401,7 @@ namespace App_API.Controllers
                 }
             }
 
-            return Ok(new
+            return CachedResult(new
             {
                 rallyRowKey = id,
                 entrantId,
@@ -412,7 +412,7 @@ namespace App_API.Controllers
                 driverNat = driverNat,
                 coDriverNat = coDriverNat,
                 stages
-            });
+            }, isLiveData: true);
         }
 
         // GET /leaderboard/stage?id=<rallyRowKey>&stageSeq=<n>[&classId=<classId>]

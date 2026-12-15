@@ -17,8 +17,9 @@ namespace App_API.Controllers
         private readonly TableClient _rescueRecoveryClient;
         private readonly TableClient _stageIndexClient;
         private readonly TableClient _stageResultsClient;
+        private readonly TableStorageBatchService _batchService;
 
-        public RallyProfilesController(TableClientFactory tableFactory)
+        public RallyProfilesController(TableClientFactory tableFactory, TableStorageBatchService batchService)
         {
             _rallyClient = tableFactory.GetClient(TableNames.tblRallyDetails);
             _stageClient = tableFactory.GetClient(TableNames.tblRallyStages);
@@ -26,6 +27,7 @@ namespace App_API.Controllers
             _rescueRecoveryClient = tableFactory.GetClient(TableNames.tblRescueRecoveryUnits);
             _stageIndexClient = tableFactory.GetClient("tblStageRescueRecoveryIndex");
             _stageResultsClient = tableFactory.GetClient(TableNames.tblStageResults);
+            _batchService = batchService;
         }
 
         // Single rally profile based on rowkey (?id=) — returns one rally only
@@ -207,21 +209,55 @@ namespace App_API.Controllers
 
             // Stage RowKey format in index is typically {rallyId}-{stageNumber}
             var stageRowKey = $"{id}-{stageSeq}";
+            var indexEntries = new List<TableEntity>();
             await foreach (var entity in _stageIndexClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{stageRowKey}'"))
             {
-                var pointType = entity.GetString("PointType") ?? "";
-                var unitId = entity.GetString("UnitId") ?? "";
-                var unitType = entity.GetString("UnitType") ?? ""; // "rescue" or "recovery"
+                indexEntries.Add(entity);
+            }
 
-                // Get unit details from tblRescueRecoveryUnits
-                var partitionKey = unitType == "recovery" ? "recoveryUnit" : "rescueUnit";
-                await foreach (var u in _rescueRecoveryClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{partitionKey}' and RowKey eq '{unitId}'", maxPerPage: 1))
+            if (indexEntries.Count > 0)
+            {
+                // Collect unitIds by type for batch fetch
+                var rescueUnitIds = new List<string>();
+                var recoveryUnitIds = new List<string>();
+
+                foreach (var entity in indexEntries)
                 {
+                    var unitId = entity.GetString("UnitId") ?? string.Empty;
+                    var unitType = entity.GetString("UnitType") ?? string.Empty;
+
+                    if (unitType == "recovery")
+                        rescueUnitIds.Add(unitId);
+                    else
+                        recoveryUnitIds.Add(unitId);
+                }
+
+                // Batch fetch rescue units (PartitionKey = "rescueUnit")
+                var rescueEntities = await _batchService.BatchFetchByPartitionAndRowKeysAsync<TableEntity>(
+                    TableNames.tblRescueRecoveryUnits, "rescueUnit", rescueUnitIds);
+
+                // Batch fetch recovery units (PartitionKey = "recoveryUnit")
+                var recoveryEntities = await _batchService.BatchFetchByPartitionAndRowKeysAsync<TableEntity>(
+                    TableNames.tblRescueRecoveryUnits, "recoveryUnit", recoveryUnitIds);
+
+                // Build unit links from batched data
+                foreach (var entity in indexEntries)
+                {
+                    var pointType = entity.GetString("PointType") ?? string.Empty;
+                    var unitId = entity.GetString("UnitId") ?? string.Empty;
+                    var unitType = entity.GetString("UnitType") ?? string.Empty;
+
+                    TableEntity? unitEntity = null;
+                    if (unitType == "recovery")
+                        recoveryEntities.TryGetValue(unitId, out unitEntity);
+                    else
+                        rescueEntities.TryGetValue(unitId, out unitEntity);
+
                     var link = new StageUnitLink
                     {
                         UnitId = unitId,
-                        Name = u.GetString("Name") ?? unitId,
-                        Website = u.GetString("Website") ?? "",
+                        Name = unitEntity?.GetString("Name") ?? unitId,
+                        Website = unitEntity?.GetString("Website") ?? string.Empty,
                         PointType = pointType,
                         UnitType = unitType
                     };
@@ -230,8 +266,6 @@ namespace App_API.Controllers
                         recoveryUnits.Add(link);
                     else
                         rescueUnits.Add(link);
-
-                    break;
                 }
             }
 
@@ -266,117 +300,38 @@ namespace App_API.Controllers
             var entrantIds = stageResults.Select(s => s.RowKey.Split('_')[0]).Distinct().ToList();
             var entries = await FetchEntriesBatch(rallyId, entrantIds);
 
-            // Sort by TimeSeconds asc (null last)
-            var sorted = stageResults
-                .Where(s => entries.ContainsKey(s.RowKey.Split('_')[0]))
-                .OrderBy(s => s.TimeSeconds ?? int.MaxValue)
-                .ToList();
+            // Use shared StagePositionCalculator for consistent ranking (dense ranking, ties by RowKey)
+            var ranked = StagePositionCalculator.Rank(stageResults, entries);
 
-            // Compute class positions within each class (dense ranking)
-            var classPositions = new Dictionary<string, int>();
-            foreach (var sr in sorted)
-            {
-                var eid = sr.RowKey.Split('_')[0];
-                if (!entries.TryGetValue(eid, out var entry) || string.IsNullOrEmpty(entry.RaceClass))
-                    continue;
-
-                var classKey = $"{entry.RaceClass}|{sr.RowKey}";
-                if (!classPositions.ContainsKey(classKey))
-                {
-                    int classPos = 1;
-                    foreach (var other in sorted)
-                    {
-                        var otherEid = other.RowKey.Split('_')[0];
-                        if (!entries.TryGetValue(otherEid, out var otherEntry) || otherEntry.RaceClass != entry.RaceClass)
-                            continue;
-                        if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value < sr.TimeSeconds.Value)
-                            classPos++;
-                        else if (other.TimeSeconds.HasValue && sr.TimeSeconds.HasValue && other.TimeSeconds.Value == sr.TimeSeconds.Value && other.RowKey.CompareTo(sr.RowKey) < 0)
-                            classPos++;
-                    }
-                    classPositions[classKey] = classPos;
-                }
-            }
-
-            // Compute overall positions (dense ranking)
             var items = new List<StageLeaderboardItem>();
-            int position = 0;
-            double? previousTime = null;
-
-            foreach (var sr in sorted)
+            foreach (var r in ranked)
             {
-                var eid = sr.RowKey.Split('_')[0];
-                entries.TryGetValue(eid, out var entry);
+                entries.TryGetValue(r.EntrantId, out var entry);
                 if (entry == null) continue;
-
-                // Overall position
-                if (sr.TimeSeconds.HasValue)
-                {
-                    if (previousTime.HasValue && sr.TimeSeconds.Value == previousTime.Value)
-                    {
-                        // Tied - same position as previous
-                    }
-                    else
-                    {
-                        position = items.Count + 1;
-                    }
-                }
-                else
-                {
-                    // No time (DNS/DNF) - position after all timed entries
-                    position = items.Count + 1;
-                }
-                previousTime = sr.TimeSeconds;
-
-                var classKey = entry.RaceClass != null ? $"{entry.RaceClass}|{sr.RowKey}" : "";
-                classPositions.TryGetValue(classKey, out var classPosition);
 
                 items.Add(new StageLeaderboardItem
                 {
-                    OverallPosition = position,
-                    ClassPosition = classPosition > 0 ? classPosition : 0,
-                    EntrantId = eid,
+                    OverallPosition = r.OverallPosition,
+                    ClassPosition = r.ClassPosition ?? 0,
+                    EntrantId = r.EntrantId,
                     DriverName = entry.DriverName,
                     CoDriverName = entry.CoDriverName,
                     RaceNumber = entry.RaceNumber,
                     RaceClass = entry.RaceClass,
-                    TimeSeconds = sr.TimeSeconds,
-                    Status = sr.Status
+                    TimeSeconds = r.Result.TimeSeconds,
+                    Status = r.Result.Status
                 });
             }
 
             return items;
         }
 
-        /// <summary>
-        /// Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
-        /// Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
-        /// </summary>
+        // Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
+        // Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
         private async Task<Dictionary<string, EventEntryTableEntity>> FetchEntriesBatch(string partitionKey, IEnumerable<string> entrantIds)
         {
-            var result = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
-            var keys = entrantIds.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
-            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
-            // we can fit roughly 50 keys per filter safely.
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(partitionKey), ODataFilter.Or(rowKeyFilters.ToArray()));
-
-                await foreach (var entity in _entriesClient.QueryAsync<EventEntryTableEntity>(filter: filter))
-                {
-                    result[entity.RowKey] = entity;
-                }
-            }
-
-            return result;
+            return await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                TableNames.tblEventEntries, partitionKey, entrantIds);
         }
 
         private async Task<int> GetEntryCount(string rallyRowKey)

@@ -15,5 +15,7 @@ namespace App_API.Models
         public const string tblPersonEventIndex = "tblPersonEventIndex";
         public const string tblReferenceValues = "tblReferenceValues";
         public const string tblRescueRecoveryUnits = "tblRescueRecoveryUnits";
+        public const string tblCarsNeedingHelp = "tblCarsNeedingHelp";
+        public const string tblStatisticsLeaderboards = "tblStatisticsLeaderboards";
     }
 }

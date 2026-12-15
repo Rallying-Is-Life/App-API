@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace App_API.Controllers
 {
-    public class RecoveryController : ControllerBase
+    public class RecoveryController : CachedControllerBase
     {
         private readonly TableClient _recoveryClient;
 
@@ -18,7 +18,7 @@ namespace App_API.Controllers
 
         [HttpGet("/recovery")]
         [AllowAnonymous]
-        public async Task<ActionResult> Get(
+        public async Task<IActionResult> Get(
             int page = 1,
             int pageSize = 20,
             string? q = null,
@@ -38,31 +38,41 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            var list = new List<TableEntity>();
-            await foreach (TableEntity r in _recoveryClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'recoveryUnit'")) { list.Add(r); }
+            var entities = new List<TableEntity>();
+            await foreach (TableEntity r in _recoveryClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'recoveryUnit'")) { entities.Add(r); }
 
             // Apply search filter on Name (RowKey) and any other fields
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var qq = q.ToLower();
-                list = list.Where(r =>
+                entities = entities.Where(r =>
                     (r.RowKey ?? "").ToLower().Contains(qq) ||
                     (r["Name"]?.ToString() ?? "").ToLower().Contains(qq)
                 ).ToList();
             }
 
-            list = list.OrderBy(x => x.RowKey ?? x.PartitionKey).ToList();
-            var totalCount = list.Count;
+            entities = entities.OrderBy(x => x.RowKey ?? x.PartitionKey).ToList();
+            var totalCount = entities.Count;
 
             if (countOnly)
                 return Ok(new { count = totalCount });
 
-            var pagedItems = list
+            // Transform to DTO expected by FrontEnd
+            var items = entities
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
+                .Select(r => new
+                {
+                    name = r.GetString("Name") ?? r.RowKey ?? "",
+                    website = r.GetString("Website") ?? "",
+                    rowKey = r.RowKey
+                })
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            var response = new { count = totalCount, items };
+
+            // Recovery units are reference data
+            return CachedResult(response, isLiveData: false);
         }
     }
 }

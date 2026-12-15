@@ -36,5 +36,11 @@ namespace App_API.Services
         /// Request timeout for Table operations (seconds). Default: 30.
         /// </summary>
         public int RequestTimeoutSeconds { get; set; } = 30;
+
+        /// <summary>
+        /// Batch size for chunked OR-filter queries in TableStorageBatchService. Default: 50.
+        /// Azure Table Storage filter length limit is ~2KB; 50 GUID RowKeys fits safely.
+        /// </summary>
+        public int BatchFetchSize { get; set; } = 50;
     }
 }

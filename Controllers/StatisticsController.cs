@@ -6,13 +6,14 @@ using Microsoft.Extensions.Caching.Memory;
 using Azure.Data.Tables;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using App_API.Utilities;
 
 namespace App_API.Controllers
 {
     [Route("statistics")]
     [AllowAnonymous]
-    public class StatisticsController : ControllerBase
+    public class StatisticsController : CachedControllerBase
     {
         private readonly TableClient _rallyClient;
         private readonly TableClient _leaderboardClient;
@@ -20,6 +21,8 @@ namespace App_API.Controllers
         private readonly TableClient _stageResultsClient;
         private readonly TableClient _peopleClient;
         private readonly TableClient _carsClient;
+        private readonly TableClient _statisticsClient;
+        private readonly TableStorageBatchService _batchService;
         private readonly IMemoryCache _cache;
         private readonly ILogger<StatisticsController> _logger;
 
@@ -28,6 +31,7 @@ namespace App_API.Controllers
 
         public StatisticsController(
             TableClientFactory tableFactory,
+            TableStorageBatchService batchService,
             IMemoryCache cache,
             ILogger<StatisticsController> logger)
         {
@@ -37,6 +41,8 @@ namespace App_API.Controllers
             _stageResultsClient = tableFactory.GetClient(TableNames.tblStageResults);
             _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
             _carsClient = tableFactory.GetClient(TableNames.tblCars);
+            _statisticsClient = tableFactory.GetClient(TableNames.tblStatisticsLeaderboards);
+            _batchService = batchService;
             _cache = cache;
             _logger = logger;
         }
@@ -44,13 +50,39 @@ namespace App_API.Controllers
         [HttpGet("leaderboards")]
         public async Task<IActionResult> GetLeaderboards()
         {
-            if (_cache.TryGetValue(CacheKey, out LeaderboardsResponse? cached))
+            // Try to read from materialized statistics table first (instant read)
+            var statsResp = await _statisticsClient.GetEntityIfExistsAsync<StatisticsLeaderboardEntity>("leaderboards", "v1");
+
+            if (statsResp.HasValue)
             {
-                _logger.LogDebug("Returning cached leaderboards");
-                return Ok(cached);
+                var statsEntity = statsResp.Value;
+                _logger.LogDebug("Returning materialized statistics from tblStatisticsLeaderboards");
+
+                var response = JsonSerializer.Deserialize<LeaderboardsResponse>(statsEntity.DriversJson)
+                    ?? new LeaderboardsResponse();
+
+                // CoDrivers, Cars, etc. are also stored
+                response.CoDrivers = JsonSerializer.Deserialize<CategoryStats>(statsEntity.CoDriversJson) ?? new CategoryStats();
+                response.Cars = JsonSerializer.Deserialize<CarCategoryStats>(statsEntity.CarsJson) ?? new CarCategoryStats();
+                response.WoodenSpoons = JsonSerializer.Deserialize<WoodenSpoonsStats>(statsEntity.WoodenSpoonsJson) ?? new WoodenSpoonsStats();
+                response.BogeyTimes = JsonSerializer.Deserialize<BogeyTimesStats>(statsEntity.BogeyTimesJson) ?? new BogeyTimesStats();
+                response.EventsEntered = JsonSerializer.Deserialize<EventsEnteredStats>(statsEntity.EventsEnteredJson) ?? new EventsEnteredStats();
+                response.EventsFinished = JsonSerializer.Deserialize<EventsFinishedStats>(statsEntity.EventsFinishedJson) ?? new EventsFinishedStats();
+                response.GeneratedAt = statsEntity.GeneratedAt;
+
+                // Use ETag from Table Storage entity for 304 support
+                return CachedResult(response, statsEntity, isLiveData: false);
             }
 
-            _logger.LogInformation("Computing leaderboards from table storage");
+            _logger.LogInformation("Materialized statistics not found, computing from table storage (fallback)");
+
+            // Fallback: compute from table storage (original logic)
+            return await ComputeAndCacheLeaderboardsAsync();
+        }
+
+        private async Task<IActionResult> ComputeAndCacheLeaderboardsAsync()
+        {
+            _logger.LogInformation("Computing leaderboards from table storage (fallback computation)");
 
             // 1. Get all rally RowKeys
             var rallyRowKeys = new List<string>();
@@ -61,15 +93,8 @@ namespace App_API.Controllers
 
             if (rallyRowKeys.Count == 0)
             {
-                return Ok(new LeaderboardsResponse
-                {
-                    Drivers = new CategoryStats(),
-                    CoDrivers = new CategoryStats(),
-                    Cars = new CarCategoryStats(),
-                    WoodenSpoons = new WoodenSpoonsStats(),
-                    BogeyTimes = new BogeyTimesStats(),
-                    GeneratedAt = DateTimeOffset.UtcNow
-                });
+                var empty = new LeaderboardsResponse { GeneratedAt = DateTimeOffset.UtcNow };
+                return CachedResult(empty, isLiveData: false);
             }
 
             // 2. Fetch all leaderboard entries across all rallies
@@ -84,17 +109,8 @@ namespace App_API.Controllers
 
             if (allLeaderboardEntries.Count == 0)
             {
-                var empty = new LeaderboardsResponse
-                {
-                    Drivers = new CategoryStats(),
-                    CoDrivers = new CategoryStats(),
-                    Cars = new CarCategoryStats(),
-                    WoodenSpoons = new WoodenSpoonsStats(),
-                    BogeyTimes = new BogeyTimesStats(),
-                    GeneratedAt = DateTimeOffset.UtcNow
-                };
-                _cache.Set(CacheKey, empty, CacheTtl);
-                return Ok(empty);
+                var empty = new LeaderboardsResponse { GeneratedAt = DateTimeOffset.UtcNow };
+                return CachedResult(empty, isLiveData: false);
             }
 
             // 3. Fetch all event entries for these leaderboard entries - BATCH FETCH
@@ -105,17 +121,34 @@ namespace App_API.Controllers
 
             foreach (var (rallyRowKey, entrantIds) in entrantIdsByRally)
             {
-                var entries = await FetchEntriesBatch(rallyRowKey, entrantIds);
+                var entries = await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                    TableNames.tblEventEntries, rallyRowKey, entrantIds);
                 foreach (var kvp in entries)
                 {
                     entryDict[$"{rallyRowKey}_{kvp.Key}"] = kvp.Value;
                 }
             }
 
-            // 4. Fetch all stage results for bogey time hits (SKIPPED - table query issues in dev)
-            // TODO: Re-enable when tblStageResults query works reliably
+            // 4. Fetch all stage results for bogey time hits
             var bogeyHitsByEntrant = new Dictionary<string, int>(); // key: {rallyRowKey}_{entrantId}
-            _logger.LogInformation("Skipping bogey time query for statistics");
+            try
+            {
+                foreach (var rallyRowKey in rallyRowKeys)
+                {
+                    await foreach (var sr in _stageResultsClient.QueryAsync<StageResultEntity>(filter: $"PartitionKey eq '{rallyRowKey}'", maxPerPage: 500))
+                    {
+                        if (sr.BogeyTimeHit == true)
+                        {
+                            var key = $"{rallyRowKey}_{sr.RowKey.Split('_')[0]}";
+                            bogeyHitsByEntrant[key] = bogeyHitsByEntrant.GetValueOrDefault(key, 0) + 1;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to query bogey time hits for statistics");
+            }
 
             // 5. Fetch people for flag codes - BATCH FETCH
             var personRowKeys = new HashSet<string>();
@@ -125,7 +158,7 @@ namespace App_API.Controllers
                 if (!string.IsNullOrEmpty(entry.CoDriverPersonRowKey)) personRowKeys.Add(entry.CoDriverPersonRowKey);
             }
 
-            var personCache = await FetchPeopleBatch(personRowKeys);
+            var personCache = await _batchService.BatchFetchPeopleDetailsAsync(personRowKeys);
 
             // 6. Aggregate statistics
             var driverStats = new Dictionary<string, PersonAggregator>(); // key: personRowKey
@@ -165,7 +198,6 @@ namespace App_API.Controllers
                 }
                 else if (!string.IsNullOrEmpty(entry.DriverName))
                 {
-                    // Fallback: use DriverName as key (no personRowKey)
                     var nameKey = $"name_{entry.DriverName}";
                     var agg = driverStats.GetValueOrDefault(nameKey);
                     if (agg == null)
@@ -254,7 +286,6 @@ namespace App_API.Controllers
                         };
                         carStats[entry.VRM] = agg;
                     }
-                    // Update CarRowKey if we have a better one (first non-empty wins)
                     if (string.IsNullOrEmpty(agg.CarRowKey) && !string.IsNullOrEmpty(entry.CarRowKey))
                     {
                         agg.CarRowKey = entry.CarRowKey;
@@ -283,72 +314,41 @@ namespace App_API.Controllers
                 GeneratedAt = DateTimeOffset.UtcNow
             };
 
-            _cache.Set(CacheKey, response, CacheTtl);
-            return Ok(response);
+            // 8. Write to materialized statistics table for instant future reads
+            await WriteMaterializedStatisticsAsync(response);
+
+            // Cache in memory as well
+            _cache.Set("statistics:leaderboards", response, TimeSpan.FromHours(1));
+
+            return CachedResult(response, isLiveData: false);
         }
 
-        /// <summary>
-        /// Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
-        /// Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
-        /// </summary>
-        private async Task<Dictionary<string, EventEntryTableEntity>> FetchEntriesBatch(string partitionKey, IEnumerable<string> entrantIds)
+        private async Task WriteMaterializedStatisticsAsync(LeaderboardsResponse response)
         {
-            var result = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
-            var keys = entrantIds.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
-            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
-            // we can fit roughly 50 keys per filter safely.
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
+            try
             {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(partitionKey), ODataFilter.Or(rowKeyFilters.ToArray()));
-
-                await foreach (var entity in _entriesClient.QueryAsync<EventEntryTableEntity>(filter: filter))
+                var entity = new StatisticsLeaderboardEntity
                 {
-                    result[entity.RowKey] = entity;
-                }
+                    PartitionKey = "leaderboards",
+                    RowKey = "v1",
+                    DriversJson = JsonSerializer.Serialize(response.Drivers),
+                    CoDriversJson = JsonSerializer.Serialize(response.CoDrivers),
+                    CarsJson = JsonSerializer.Serialize(response.Cars),
+                    WoodenSpoonsJson = JsonSerializer.Serialize(response.WoodenSpoons),
+                    BogeyTimesJson = JsonSerializer.Serialize(response.BogeyTimes),
+                    EventsEnteredJson = JsonSerializer.Serialize(response.EventsEntered),
+                    EventsFinishedJson = JsonSerializer.Serialize(response.EventsFinished),
+                    GeneratedAt = response.GeneratedAt,
+                    Version = 1
+                };
+
+                await _statisticsClient.UpsertEntityAsync(entity, TableUpdateMode.Replace);
+                _logger.LogInformation("Materialized statistics written to tblStatisticsLeaderboards");
             }
-
-            return result;
-        }
-
-        /// <summary>
-        /// Batch fetches person details (FirstName, Surname, Country, Region) by RowKey using chunked OR filters.
-        /// Returns a dictionary keyed by personRowKey for O(1) lookup.
-        /// </summary>
-        private async Task<Dictionary<string, (string FirstName, string Surname, string FlagCode)>> FetchPeopleBatch(IEnumerable<string> personRowKeys)
-        {
-            var result = new Dictionary<string, (string FirstName, string Surname, string FlagCode)>(StringComparer.OrdinalIgnoreCase);
-            var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
+            catch (Exception ex)
             {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
-
-                await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
-                {
-                    var firstName = entity.GetString("FirstName") ?? "";
-                    var surname = entity.GetString("Surname") ?? "";
-                    var country = entity.GetString("Country") ?? "";
-                    var region = entity.GetString("Region") ?? "";
-                    var flagCode = FlagHelper.ParseFlagCode(country, region);
-                    result[entity.RowKey] = (firstName, surname, flagCode);
-                }
+                _logger.LogError(ex, "Failed to write materialized statistics");
             }
-
-            return result;
         }
 
         private static CategoryStats BuildCategoryStats(IEnumerable<PersonAggregator> stats)
@@ -493,8 +493,6 @@ namespace App_API.Controllers
                 .ToList();
         }
 
-        // REMOVED: GetPrimaryValue method - no longer needed
-
         // Helper classes for aggregation
         private class PersonAggregator
         {
@@ -509,7 +507,7 @@ namespace App_API.Controllers
             public int BogeyHits { get; set; }
             public int EventsEntered { get; set; }
             public int EventsFinished { get; set; }
-            public int LastWinYear { get; set; } // Not tracked yet, could be added
+            public int LastWinYear { get; set; }
         }
 
         private class CarAggregator
@@ -588,7 +586,7 @@ namespace App_API.Controllers
             public string FirstName { get; set; } = "";
             public string Surname { get; set; } = "";
             public string FlagCode { get; set; } = "";
-            public int Value { get; set; } // wins, retirements, or bogey hits
+            public int Value { get; set; }
             public int Starts { get; set; }
             public double WinRate { get; set; }
         }

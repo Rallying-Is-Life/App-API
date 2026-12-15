@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using System.Linq;
+using App_API.Utilities;
 
 namespace App_API.Controllers
 {
@@ -13,13 +14,15 @@ namespace App_API.Controllers
         private readonly TableClient _stageClient;
         private readonly TableClient _stageIndexClient;
         private readonly TableClient _rallyClient;
+        private readonly TableStorageBatchService _batchService;
 
-        public RecoveryProfilesController(TableClientFactory tableFactory)
+        public RecoveryProfilesController(TableClientFactory tableFactory, TableStorageBatchService batchService)
         {
             _unitClient = tableFactory.GetClient(TableNames.tblRescueRecoveryUnits);
             _stageClient = tableFactory.GetClient(TableNames.tblRallyStages);
             _stageIndexClient = tableFactory.GetClient("tblStageRescueRecoveryIndex");
             _rallyClient = tableFactory.GetClient(TableNames.tblRallyDetails);
+            _batchService = batchService;
         }
 
         [HttpGet("profiles/recovery")]
@@ -28,29 +31,92 @@ namespace App_API.Controllers
         {
             if (string.IsNullOrEmpty(id)) return BadRequest("id required");
             var profile = new RescueRecoveryProfile { Name = id, Events = new List<StagePointLink>() };
-            await foreach (var r in _unitClient.QueryAsync<RescueUnitEntity>(filter: $"PartitionKey eq 'recoveryUnit'"))
+
+            // Point query for unit (single entity)
+            var unitResp = await _unitClient.GetEntityIfExistsAsync<RescueUnitEntity>("recoveryUnit", id);
+            if (unitResp.HasValue)
             {
-                if (r.RowKey == id) { profile.Name = r.Name ?? id; profile.Website = r.Website; break; }
+                profile.Name = unitResp.Value.Name ?? id;
+                profile.Website = unitResp.Value.Website;
             }
-            await foreach (var entity in _stageIndexClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{id}'"))
+
+            // Get all stage index entries for this unit
+            var stageIndexEntries = new List<TableEntity>();
+            await foreach (var entity in _stageIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(id)))
             {
-                string stageName = entity.RowKey ?? "";
-                await foreach (var s in _stageClient.QueryAsync<TableEntity>(filter: $"RowKey eq '{entity.RowKey ?? id}'", maxPerPage: 10))
+                stageIndexEntries.Add(entity);
+            }
+
+            // Collect all stage RowKeys and rallyIds for batch fetch
+            var stageRowKeys = new List<string>();
+            var rallyIds = new HashSet<string>();
+
+            foreach (var entity in stageIndexEntries)
+            {
+                var stageRowKey = entity.RowKey ?? string.Empty;
+                if (!string.IsNullOrEmpty(stageRowKey))
+                    stageRowKeys.Add(stageRowKey);
+
+                // Parse rallyId from stageRowKey (format: {rallyId}-{stageNum})
+                var parts = stageRowKey.Split('-');
+                if (parts.Length > 1)
                 {
-                    stageName = s.GetString("StageName") ?? s.RowKey ?? stageName;
+                    var rallyId = string.Join("-", parts.Take(parts.Length - 1));
+                    rallyIds.Add(rallyId);
                 }
-                string stageRowKey = entity.RowKey ?? id;
-                string rallyId = stageRowKey;
-                int stageNum = 0;
-                var parts = (entity.RowKey ?? "").Split('-');
-                if (parts.Length > 1) { rallyId = string.Join("-", parts.Take(parts.Length - 1)); int.TryParse(parts.Last(), out stageNum); }
-                else { int.TryParse(entity.RowKey ?? "", out stageNum); rallyId = entity.RowKey ?? ""; }
-                string eventName = "";
+                else
+                {
+                    rallyIds.Add(stageRowKey);
+                }
+            }
+
+            // Batch fetch stages (cross-partition: each stage has its own PartitionKey = rallyId)
+            var stageKeys = stageRowKeys.Select(rk =>
+            {
+                var parts = rk.Split('-');
+                var pk = parts.Length > 1 ? string.Join("-", parts.Take(parts.Length - 1)) : rk;
+                return (PartitionKey: pk, RowKey: rk);
+            }).ToList();
+            var stageEntities = await _batchService.BatchFetchByCompositeKeysAsync<TableEntity>(
+                TableNames.tblRallyStages, stageKeys);
+
+            // Fetch all rallies once and build lookup by RowKey (like RescueProfilesController does)
+            var rallyEntities = new Dictionary<string, RallyTableEntity>();
+            await foreach (var rally in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 500))
+            {
+                if (!string.IsNullOrEmpty(rally.RowKey) && rallyIds.Contains(rally.RowKey))
+                {
+                    rallyEntities[rally.RowKey] = rally;
+                }
+            }
+
+            // Build events using batched data
+            foreach (var entity in stageIndexEntries)
+            {
+                var stageRowKey = entity.RowKey ?? string.Empty;
+                string stageName = stageRowKey;
+
+                var stageCompositeKey = stageRowKey; // Will be resolved below
+                var parts = stageRowKey.Split('-');
+                string rallyId = parts.Length > 1 ? string.Join("-", parts.Take(parts.Length - 1)) : stageRowKey;
+                int stageNum = parts.Length > 1 ? int.TryParse(parts.Last(), out var n) ? n : 0 : 0;
+
+                // Get stage name from batched stage entities
+                var stageCompositeKeyFull = $"{rallyId}_{stageRowKey}";
+                if (stageEntities.TryGetValue(stageCompositeKeyFull, out var stageEntity))
+                {
+                    stageName = stageEntity.GetString("StageName") ?? stageEntity.RowKey ?? stageName;
+                }
+
+                // Get rally details from rally lookup
+                string eventName = rallyId;
                 int year = 0;
-                await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(maxPerPage: 100))
+                if (rallyEntities.TryGetValue(rallyId, out var rallyEntity))
                 {
-                    if (r.RowKey == rallyId) { eventName = r.EventName; year = r.Year; break; }
+                    eventName = rallyEntity.EventName ?? rallyId;
+                    year = rallyEntity.Year;
                 }
+
                 profile.Events.Add(new StagePointLink
                 {
                     PointType = entity.GetString("PointType") ?? "",
@@ -60,6 +126,7 @@ namespace App_API.Controllers
                     EventName = eventName
                 });
             }
+
             profile.Events = profile.Events.OrderByDescending(e => e.Year).ToList();
             return Ok(profile);
         }

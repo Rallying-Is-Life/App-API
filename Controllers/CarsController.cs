@@ -4,10 +4,11 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using System.Linq;
+using App_API.Utilities;
 
 namespace App_API.Controllers
 {
-    public class CarsController : ControllerBase
+    public class CarsController : CachedControllerBase
     {
         private readonly TableClient _carClient;
 
@@ -18,7 +19,7 @@ namespace App_API.Controllers
 
         [HttpGet("/cars")]
         [AllowAnonymous]
-        public async Task<ActionResult> Get(
+        public async Task<IActionResult> Get(
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 20,
             [FromQuery] string? q = null,
@@ -38,41 +39,74 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            // Use partition-aware query with continuation tokens to stream ALL entities
-            // Cars are stored with PartitionKey = "car"
-            var query = _carClient.QueryAsync<CarTableEntity>(filter: "PartitionKey eq 'car'");
+            // Build OData filter using the new searchable columns
+            var filterClauses = new List<string> { "PartitionKey eq 'car'" };
 
-            var items = new List<CarTableEntity>();
-
-            // Stream all entities using continuation tokens (avoids loading all into memory at once)
-            await foreach (CarTableEntity c in query)
-            {
-                items.Add(c);
-            }
-
-            // Apply search filter in-memory (Table Storage OData doesn't support contains)
+            // Text search on MakeLower, ModelLower, VRMLower (prefix match)
             if (!string.IsNullOrWhiteSpace(q))
             {
-                var qq = q.ToLower();
-                items = items.Where(c => (c.Make ?? "").ToLower().Contains(qq)
-                                    || (c.Model ?? "").ToLower().Contains(qq)
-                                    || (c.VRM ?? "").ToLower().Contains(qq)).ToList();
+                var qLower = q.ToLower();
+                var nextChar = GetNextChar(qLower);
+                var makeFilter = $"MakeLower ge '{ODataFilter.Escape(qLower)}' and MakeLower lt '{ODataFilter.Escape(nextChar)}'";
+                var modelFilter = $"ModelLower ge '{ODataFilter.Escape(qLower)}' and ModelLower lt '{ODataFilter.Escape(nextChar)}'";
+                var vrmFilter = $"VRMLower ge '{ODataFilter.Escape(qLower)}' and VRMLower lt '{ODataFilter.Escape(nextChar)}'";
+                filterClauses.Add($"({makeFilter} or {modelFilter} or {vrmFilter})");
             }
 
-            // Sort alphabetically
-            items = items.OrderBy(c => c.Make + " " + c.Model + " " + c.VRM).ToList();
-            var totalCount = items.Count;
+            var filter = string.Join(" and ", filterClauses);
+
+            var query = _carClient.QueryAsync<CarTableEntity>(
+                filter: filter,
+                maxPerPage: pageSize);
+
+            var items = new List<CarTableEntity>();
+            int count = 0;
 
             if (countOnly)
-                return Ok(new { count = totalCount });
+            {
+                await foreach (var _ in _carClient.QueryAsync<CarTableEntity>(filter: filter))
+                {
+                    count++;
+                }
+                return Ok(new { count });
+            }
 
-            // Apply paging for in-memory filtered results
+            await foreach (var c in query)
+            {
+                items.Add(c);
+                count++;
+                if (count >= pageSize) break;
+            }
+
+            // Also get total count for pagination info
+            var totalCount = 0;
+            await foreach (var _ in _carClient.QueryAsync<CarTableEntity>(filter: filter))
+            {
+                totalCount++;
+            }
+
             var pagedItems = items
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
+                .OrderBy(c => c.Make + " " + c.Model + " " + c.VRM)
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            var response = new { count = totalCount, items = pagedItems };
+
+            // Cars list is reference data (rarely changes)
+            return CachedResult(response, items, isLiveData: false);
+        }
+
+        private static string GetNextChar(string s)
+        {
+            var chars = s.ToCharArray();
+            for (int i = chars.Length - 1; i >= 0; i--)
+            {
+                if (chars[i] != char.MaxValue)
+                {
+                    chars[i] = (char)(chars[i] + 1);
+                    return new string(chars, 0, i + 1);
+                }
+            }
+            return s + " ";
         }
     }
 }

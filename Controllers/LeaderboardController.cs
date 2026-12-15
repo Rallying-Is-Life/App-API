@@ -12,7 +12,7 @@ namespace App_API.Controllers
 {
     [Route("leaderboard")]
     [AllowAnonymous]
-    public class LeaderboardController : ControllerBase
+    public class LeaderboardController : CachedControllerBase
     {
         private static readonly JsonSerializerOptions JsonOpts = new()
         {
@@ -24,15 +24,17 @@ namespace App_API.Controllers
         private readonly TableClient _entriesClient;
         private readonly TableClient _peopleClient;
         private readonly TableClient _rallyStagesClient;
+        private readonly TableStorageBatchService _batchService;
         private readonly ILogger<LeaderboardController> _logger;
 
-        public LeaderboardController(TableClientFactory tableFactory, ILogger<LeaderboardController> logger)
+        public LeaderboardController(TableClientFactory tableFactory, TableStorageBatchService batchService, ILogger<LeaderboardController> logger)
         {
             _leaderboardClient = tableFactory.GetClient(TableNames.tblRallyLeaderboard);
             _stageResultsClient = tableFactory.GetClient(TableNames.tblStageResults);
             _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
             _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
             _rallyStagesClient = tableFactory.GetClient(TableNames.tblRallyStages);
+            _batchService = batchService;
             _logger = logger;
         }
 
@@ -123,7 +125,8 @@ namespace App_API.Controllers
             var entrantIds = leaderboard.Select(l => l.RowKey).Distinct().ToList();
 
             // Batch fetch all entries for this rally in one query (or few batched queries)
-            var entries = await FetchEntriesBatch(id, entrantIds);
+            var entries = await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                TableNames.tblEventEntries, id, entrantIds);
 
             // Collect all unique person RowKeys from entries for batch nationality lookup
             var personRowKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -136,7 +139,7 @@ namespace App_API.Controllers
             }
 
             // Batch fetch all people for nationality lookup
-            var peopleByRowKey = await FetchPeopleByRowKeysBatch(personRowKeys);
+            var peopleByRowKey = await _batchService.BatchFetchPeopleDetailsAsync(personRowKeys);
 
             // Sort: finishers first (StagesCompleted == TotalStages) by OverallPosition asc,
             // then retirees by StagesCompleted desc, TotalTimeSeconds asc
@@ -221,69 +224,13 @@ namespace App_API.Controllers
                 });
             }
 
-            return Ok(new { rallyRowKey = id, count = items.Count, items });
-        }
+            var response = new { rallyRowKey = id, count = items.Count, items };
 
-        /// <summary>
-        /// Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
-        /// Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
-        /// </summary>
-        private async Task<Dictionary<string, EventEntryTableEntity>> FetchEntriesBatch(string partitionKey, IEnumerable<string> entrantIds)
-        {
-            var result = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
-            var keys = entrantIds.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            if (keys.Count == 0)
-                return result;
+            // Determine if this is live data (rally not completed)
+            var isLive = leaderboard.Any(l => l.Status != "Finished");
 
-            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
-            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
-            // we can fit roughly 50 keys per filter safely.
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(partitionKey), ODataFilter.Or(rowKeyFilters.ToArray()));
-
-                await foreach (var entity in _entriesClient.QueryAsync<EventEntryTableEntity>(filter: filter))
-                {
-                    result[entity.RowKey] = entity;
-                }
-            }
-
-            return result;
-        }
-
-        /// <summary>
-        /// Batch fetches person details for the given RowKeys using chunked OR filters.
-        /// Returns a dictionary keyed by personRowKey for O(1) lookup.
-        /// </summary>
-        private async Task<Dictionary<string, (string Country, string Region)>> FetchPeopleByRowKeysBatch(IEnumerable<string> personRowKeys)
-        {
-            var result = new Dictionary<string, (string Country, string Region)>(StringComparer.OrdinalIgnoreCase);
-            var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
-
-                await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
-                {
-                    var rowKey = entity.RowKey;
-                    var country = entity.GetString("Country") ?? string.Empty;
-                    var region = entity.GetString("Region") ?? string.Empty;
-                    result[rowKey] = (country, region);
-                }
-            }
-
-            return result;
+            // Use cached result with ETag from leaderboard entities
+            return CachedResult(response, leaderboard, isLiveData: isLive);
         }
 
         // GET /leaderboard/entrant?id=<rallyRowKey>&entrantId=<e>
@@ -364,7 +311,8 @@ namespace App_API.Controllers
             {
                 allEntrantIds.Add(sr.RowKey.Split('_')[0]);
             }
-            var entries = await FetchEntriesBatch(id, allEntrantIds);
+            var entries = await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                TableNames.tblEventEntries, id, allEntrantIds);
 
             // Rank each stage once using the shared calculator (same dense-ranking semantics
             // as /leaderboard/stage), and pick out this entrant's positions per stage.
@@ -421,7 +369,7 @@ namespace App_API.Controllers
                 else if (!string.IsNullOrEmpty(entry.DriverPersonRowKey))
                 {
                     // Try batch fetch first (single person), fall back to query
-                    var personDetails = await FetchPeopleByRowKeysBatch(new[] { entry.DriverPersonRowKey });
+                    var personDetails = await _batchService.BatchFetchPeopleDetailsAsync(new[] { entry.DriverPersonRowKey });
                     if (personDetails.TryGetValue(entry.DriverPersonRowKey, out var details))
                         driverNat = details.Country;
                     else
@@ -438,7 +386,7 @@ namespace App_API.Controllers
                     coDriverNat = entry.CoDriverNat;
                 else if (!string.IsNullOrEmpty(entry.CoDriverPersonRowKey))
                 {
-                    var personDetails = await FetchPeopleByRowKeysBatch(new[] { entry.CoDriverPersonRowKey });
+                    var personDetails = await _batchService.BatchFetchPeopleDetailsAsync(new[] { entry.CoDriverPersonRowKey });
                     if (personDetails.TryGetValue(entry.CoDriverPersonRowKey, out var details))
                         coDriverNat = details.Country;
                     else
@@ -453,7 +401,7 @@ namespace App_API.Controllers
                 }
             }
 
-            return Ok(new
+            return CachedResult(new
             {
                 rallyRowKey = id,
                 entrantId,
@@ -464,7 +412,7 @@ namespace App_API.Controllers
                 driverNat = driverNat,
                 coDriverNat = coDriverNat,
                 stages
-            });
+            }, isLiveData: true);
         }
 
         // GET /leaderboard/stage?id=<rallyRowKey>&stageSeq=<n>[&classId=<classId>]
@@ -500,7 +448,8 @@ namespace App_API.Controllers
 
             // Get entries for driver/co-driver/car info - BATCH FETCH
             var entrantIds = stageResults.Select(s => s.RowKey.Split('_')[0]).Distinct().ToList();
-            var entries = await FetchEntriesBatch(id, entrantIds);
+            var entries = await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                TableNames.tblEventEntries, id, entrantIds);
 
             // Filter by class if provided
             if (!string.IsNullOrEmpty(classId))
@@ -537,7 +486,12 @@ namespace App_API.Controllers
                 });
             }
 
-            return Ok(new { stageSequence = stageSeq, stageName, items });
+            var response = new { stageSequence = stageSeq, stageName, items };
+
+            // Stage results are live if any entrant hasn't finished
+            var isLive = ranked.Any(r => r.Result.Status != "Finished");
+
+            return CachedResult(response, stageResults, isLiveData: isLive);
         }
 
         // GET /leaderboard/retirements?id=<rallyRowKey>[&classId=<classId>]
@@ -563,7 +517,8 @@ namespace App_API.Controllers
             var entrantIds = leaderboard.Select(l => l.RowKey).Distinct().ToList();
 
             // Batch fetch entries
-            var entries = await FetchEntriesBatch(id, entrantIds);
+            var entries = await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                TableNames.tblEventEntries, id, entrantIds);
 
             // Filter by class if provided
             if (!string.IsNullOrEmpty(classId))
@@ -605,7 +560,10 @@ namespace App_API.Controllers
                 });
             }
 
-            return Ok(new { rallyRowKey = id, count = items.Count, items });
+            var response = new { rallyRowKey = id, count = items.Count, items };
+
+            // Retirements are live data (rally in progress)
+            return CachedResult(response, leaderboard, isLiveData: true);
         }
     }
 }

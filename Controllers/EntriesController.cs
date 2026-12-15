@@ -11,15 +11,17 @@ namespace App_API.Controllers
 {
     [Route("entries")]
     [AllowAnonymous]
-    public class EntriesController : ControllerBase
+    public class EntriesController : CachedControllerBase
     {
         private readonly TableClient _entriesClient;
         private readonly TableClient _rallyClient;
+        private readonly TableClient _carsNeedingHelpClient;
 
         public EntriesController(TableClientFactory tableFactory)
         {
             _entriesClient = tableFactory.GetClient(TableNames.tblEventEntries);
             _rallyClient = tableFactory.GetClient(TableNames.tblRallyDetails);
+            _carsNeedingHelpClient = tableFactory.GetClient(TableNames.tblCarsNeedingHelp);
         }
 
         private static string ParseFlagCode(string country, string region)
@@ -88,7 +90,10 @@ namespace App_API.Controllers
             // Sort alphabetically by driver name
             var sorted = entries.OrderBy(e => ((string)e.GetType().GetProperty("driver")?.GetValue(e) ?? "")).ToList();
 
-            return Ok(new { rallyRowKey = id, count = sorted.Count, items = sorted });
+            var response = new { rallyRowKey = id, count = sorted.Count, items = sorted };
+
+            // Unseeded entries for a rally are reference data
+            return CachedResult(response, isLiveData: false);
         }
 
         // GET /entries/seeded?id=<rallyRowKey> — by car number (RaceNumber)
@@ -97,33 +102,10 @@ namespace App_API.Controllers
         {
             FilterInputValidator.ValidateGuid("id", id);
 
-            var entries = new List<object>();
+            var entries = new List<TableEntity>();
             await foreach (var entity in _entriesClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(id), maxPerPage: 200))
             {
-                var driverName = entity.GetString("DriverName") ?? "";
-                var coDriverName = entity.GetString("CoDriverName") ?? "";
-                var carMake = entity.GetString("CarMake") ?? "";
-                var carModel = entity.GetString("CarModel") ?? "";
-                var vrm = entity.GetString("VRM") ?? "";
-                var raceNumber = entity.GetString("RaceNumber") ?? "";
-                var raceClass = entity.GetString("RaceClass") ?? "";
-                var startingOrder = entity.GetInt32("StartingOrder");
-
-                entries.Add(new
-                {
-                    carNumber = raceNumber,
-                    driver = driverName,
-                    coDriver = coDriverName,
-                    car = new
-                    {
-                        logoUrl = BuildCarLogoUrl(carMake),
-                        make = carMake,
-                        model = carModel
-                    },
-                    registration = vrm,
-                    raceClass = raceClass,
-                    startingOrder = startingOrder
-                });
+                entries.Add(entity);
             }
 
             // Sort by RaceNumber (car number) - try numeric sort, fallback to string
@@ -131,14 +113,17 @@ namespace App_API.Controllers
             var sorted = entries
                 .OrderBy(e =>
                 {
-                    var cn = (string)e.GetType().GetProperty("carNumber")?.GetValue(e) ?? "";
+                    var cn = e.GetString("RaceNumber") ?? "";
                     return int.TryParse(cn, out var n) ? n : int.MaxValue;
                 })
-                .ThenBy(e => (string)e.GetType().GetProperty("carNumber")?.GetValue(e) ?? "")
-                .ThenBy(e => (string)e.GetType().GetProperty("driver")?.GetValue(e) ?? "")
+                .ThenBy(e => e.GetString("RaceNumber") ?? "")
+                .ThenBy(e => e.GetString("DriverName") ?? "")
                 .ToList();
 
-            return Ok(new { rallyRowKey = id, count = sorted.Count, items = sorted });
+            var response = new { rallyRowKey = id, count = sorted.Count, items = sorted };
+
+            // Seeded entries for a rally are reference data
+            return CachedResult(response, isLiveData: false);
         }
 
         [HttpGet("/helpneeded/cars")]
@@ -192,7 +177,10 @@ namespace App_API.Controllers
                 return (y, ev, cn);
             }).ToList();
 
-            return Ok(new { count = sorted.Count, items = sorted });
+            var response = new { count = sorted.Count, items = sorted };
+
+            // CanHelp data is reference data
+            return CachedResult(response, isLiveData: false);
         }
     }
 }

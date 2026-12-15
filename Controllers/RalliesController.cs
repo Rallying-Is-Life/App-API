@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace App_API.Controllers
 {
-    public class RalliesController : ControllerBase
+    public class RalliesController : CachedControllerBase
     {
         private readonly TableClient _rallyClient;
 
@@ -31,11 +31,15 @@ namespace App_API.Controllers
 
         [HttpGet("/rallies")]
         [AllowAnonymous]
-        public async Task<ActionResult> Get(
+        public async Task<IActionResult> Get(
             int page = 1,
             int pageSize = 20,
             string? q = null,
-            bool countOnly = false)
+            string? year = null,
+            string? country = null,
+            string? region = null,
+            bool countOnly = false,
+            string? continuationToken = null)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
@@ -95,7 +99,11 @@ namespace App_API.Controllers
                 })
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            var response = new { count = totalCount, items = pagedItems };
+
+            // Rally list is reference data (completed rallies are immutable)
+            // Use CachedResult with the full list of entities for ETag generation
+            return CachedResult(response, items, isLiveData: false);
         }
     }
 }

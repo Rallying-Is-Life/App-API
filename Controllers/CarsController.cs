@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace App_API.Controllers
 {
-    public class CarsController : ControllerBase
+    public class CarsController : CachedControllerBase
     {
         private readonly TableClient _carClient;
 
@@ -18,7 +18,7 @@ namespace App_API.Controllers
 
         [HttpGet("/cars")]
         [AllowAnonymous]
-        public async Task<ActionResult> Get(
+        public async Task<IActionResult> Get(
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 20,
             [FromQuery] string? q = null,
@@ -72,7 +72,10 @@ namespace App_API.Controllers
                 .Take(pageSize)
                 .ToList();
 
-            return Ok(new { count = totalCount, items = pagedItems });
+            var response = new { count = totalCount, items = pagedItems };
+
+            // Cars list is reference data (rarely changes)
+            return CachedResult(response, items, isLiveData: false);
         }
     }
 }

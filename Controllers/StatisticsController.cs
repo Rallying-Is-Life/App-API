@@ -20,6 +20,7 @@ namespace App_API.Controllers
         private readonly TableClient _stageResultsClient;
         private readonly TableClient _peopleClient;
         private readonly TableClient _carsClient;
+        private readonly TableStorageBatchService _batchService;
         private readonly IMemoryCache _cache;
         private readonly ILogger<StatisticsController> _logger;
 
@@ -28,6 +29,7 @@ namespace App_API.Controllers
 
         public StatisticsController(
             TableClientFactory tableFactory,
+            TableStorageBatchService batchService,
             IMemoryCache cache,
             ILogger<StatisticsController> logger)
         {
@@ -37,6 +39,7 @@ namespace App_API.Controllers
             _stageResultsClient = tableFactory.GetClient(TableNames.tblStageResults);
             _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
             _carsClient = tableFactory.GetClient(TableNames.tblCars);
+            _batchService = batchService;
             _cache = cache;
             _logger = logger;
         }
@@ -105,7 +108,8 @@ namespace App_API.Controllers
 
             foreach (var (rallyRowKey, entrantIds) in entrantIdsByRally)
             {
-                var entries = await FetchEntriesBatch(rallyRowKey, entrantIds);
+                var entries = await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                    TableNames.tblEventEntries, rallyRowKey, entrantIds);
                 foreach (var kvp in entries)
                 {
                     entryDict[$"{rallyRowKey}_{kvp.Key}"] = kvp.Value;
@@ -125,7 +129,7 @@ namespace App_API.Controllers
                 if (!string.IsNullOrEmpty(entry.CoDriverPersonRowKey)) personRowKeys.Add(entry.CoDriverPersonRowKey);
             }
 
-            var personCache = await FetchPeopleBatch(personRowKeys);
+            var personCache = await _batchService.BatchFetchPeopleDetailsAsync(personRowKeys);
 
             // 6. Aggregate statistics
             var driverStats = new Dictionary<string, PersonAggregator>(); // key: personRowKey
@@ -285,70 +289,6 @@ namespace App_API.Controllers
 
             _cache.Set(CacheKey, response, CacheTtl);
             return Ok(response);
-        }
-
-        /// <summary>
-        /// Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
-        /// Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
-        /// </summary>
-        private async Task<Dictionary<string, EventEntryTableEntity>> FetchEntriesBatch(string partitionKey, IEnumerable<string> entrantIds)
-        {
-            var result = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
-            var keys = entrantIds.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
-            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
-            // we can fit roughly 50 keys per filter safely.
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(partitionKey), ODataFilter.Or(rowKeyFilters.ToArray()));
-
-                await foreach (var entity in _entriesClient.QueryAsync<EventEntryTableEntity>(filter: filter))
-                {
-                    result[entity.RowKey] = entity;
-                }
-            }
-
-            return result;
-        }
-
-        /// <summary>
-        /// Batch fetches person details (FirstName, Surname, Country, Region) by RowKey using chunked OR filters.
-        /// Returns a dictionary keyed by personRowKey for O(1) lookup.
-        /// </summary>
-        private async Task<Dictionary<string, (string FirstName, string Surname, string FlagCode)>> FetchPeopleBatch(IEnumerable<string> personRowKeys)
-        {
-            var result = new Dictionary<string, (string FirstName, string Surname, string FlagCode)>(StringComparer.OrdinalIgnoreCase);
-            var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.Or(rowKeyFilters.ToArray());
-
-                await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
-                {
-                    var firstName = entity.GetString("FirstName") ?? "";
-                    var surname = entity.GetString("Surname") ?? "";
-                    var country = entity.GetString("Country") ?? "";
-                    var region = entity.GetString("Region") ?? "";
-                    var flagCode = FlagHelper.ParseFlagCode(country, region);
-                    result[entity.RowKey] = (firstName, surname, flagCode);
-                }
-            }
-
-            return result;
         }
 
         private static CategoryStats BuildCategoryStats(IEnumerable<PersonAggregator> stats)

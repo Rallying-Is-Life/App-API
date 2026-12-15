@@ -17,8 +17,9 @@ namespace App_API.Controllers
         private readonly TableClient _rescueRecoveryClient;
         private readonly TableClient _stageIndexClient;
         private readonly TableClient _stageResultsClient;
+        private readonly TableStorageBatchService _batchService;
 
-        public RallyProfilesController(TableClientFactory tableFactory)
+        public RallyProfilesController(TableClientFactory tableFactory, TableStorageBatchService batchService)
         {
             _rallyClient = tableFactory.GetClient(TableNames.tblRallyDetails);
             _stageClient = tableFactory.GetClient(TableNames.tblRallyStages);
@@ -26,6 +27,7 @@ namespace App_API.Controllers
             _rescueRecoveryClient = tableFactory.GetClient(TableNames.tblRescueRecoveryUnits);
             _stageIndexClient = tableFactory.GetClient("tblStageRescueRecoveryIndex");
             _stageResultsClient = tableFactory.GetClient(TableNames.tblStageResults);
+            _batchService = batchService;
         }
 
         // Single rally profile based on rowkey (?id=) — returns one rally only
@@ -348,35 +350,12 @@ namespace App_API.Controllers
             return items;
         }
 
-        /// <summary>
-        /// Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
-        /// Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
-        /// </summary>
+        // Batch fetches event entries for the given entrantIds in a single PartitionKey with chunked OR filters on RowKey.
+        // Returns a dictionary keyed by entrantId (RowKey) for O(1) lookup.
         private async Task<Dictionary<string, EventEntryTableEntity>> FetchEntriesBatch(string partitionKey, IEnumerable<string> entrantIds)
         {
-            var result = new Dictionary<string, EventEntryTableEntity>(StringComparer.OrdinalIgnoreCase);
-            var keys = entrantIds.Distinct(StringComparer.OrdinalIgnoreCase).Where(k => !string.IsNullOrEmpty(k)).ToList();
-            if (keys.Count == 0)
-                return result;
-
-            // Azure Table Storage filter length limit ~2KB. RowKey values are GUIDs (~36 chars).
-            // Each "RowKey eq 'guid'" is ~44 chars. With " or " separators (~4 chars),
-            // we can fit roughly 50 keys per filter safely.
-            const int batchSize = 50;
-
-            for (int i = 0; i < keys.Count; i += batchSize)
-            {
-                var batch = keys.Skip(i).Take(batchSize).ToList();
-                var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
-                var filter = ODataFilter.And(ODataFilter.PartitionKeyEq(partitionKey), ODataFilter.Or(rowKeyFilters.ToArray()));
-
-                await foreach (var entity in _entriesClient.QueryAsync<EventEntryTableEntity>(filter: filter))
-                {
-                    result[entity.RowKey] = entity;
-                }
-            }
-
-            return result;
+            return await _batchService.BatchFetchByPartitionAndRowKeysAsync<EventEntryTableEntity>(
+                TableNames.tblEventEntries, partitionKey, entrantIds);
         }
 
         private async Task<int> GetEntryCount(string rallyRowKey)

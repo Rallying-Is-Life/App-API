@@ -15,6 +15,7 @@ namespace App_API.Controllers
         private readonly TableClient _carClient;
         private readonly TableClient _rescueRecoveryClient;
         private readonly TableClient _personIndexClient;
+        private readonly TableClient _rallySearchClient;
 
         public StatsController(TableClientFactory tableFactory)
         {
@@ -24,6 +25,7 @@ namespace App_API.Controllers
             _carClient = tableFactory.GetClient(TableNames.tblCars);
             _rescueRecoveryClient = tableFactory.GetClient(TableNames.tblRescueRecoveryUnits);
             _personIndexClient = tableFactory.GetClient(TableNames.tblPersonEventIndex);
+            _rallySearchClient = tableFactory.GetClient(TableNames.tblRallyDetails); // Uses same table, different query
         }
 
         [HttpGet("/stats")]
@@ -35,13 +37,20 @@ namespace App_API.Controllers
             int C = 0;
             await foreach (var _ in _clubClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'clubOverview'")) C++;
 
-            // Rallies: each rally is its own partition - no partition filter possible
+            // Rallies: Use search index partition for fast count
             int R = 0;
-            await foreach (var _ in _rallyClient.QueryAsync<TableEntity>()) R++;
+            await foreach (var _ in _rallySearchClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'rallyOverview'", maxPerPage: 1000)) R++;
 
-            // Stages: PartitionKey = rally RowKey - no partition filter for all stages
+            // Stages: Count per rally then sum (more efficient than full scan)
             int S = 0;
-            await foreach (var _ in _stageClient.QueryAsync<TableEntity>()) S++;
+            await foreach (var rally in _rallyClient.QueryAsync<TableEntity>(filter: "PartitionKey eq 'rallyOverview'", maxPerPage: 1000))
+            {
+                string rallyId = rally.RowKey ?? "";
+                if (!string.IsNullOrEmpty(rallyId))
+                {
+                    await foreach (var _ in _stageClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{rallyId}'", maxPerPage: 1000)) S++;
+                }
+            }
 
             // Cars: PartitionKey = "car"
             int cars = 0;

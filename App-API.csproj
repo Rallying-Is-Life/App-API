@@ -13,4 +13,10 @@
     <PackageReference Include="Microsoft.Identity.Web" Version="4.19.0" />
     <PackageReference Include="Microsoft.Identity.Web.UI" Version="4.19.0" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="App-API.Tests\**" />
+    <Content Remove="App-API.Tests\**" />
+    <EmbeddedResource Remove="App-API.Tests\**" />
+    <None Remove="App-API.Tests\**" />
+  </ItemGroup>
 </Project>

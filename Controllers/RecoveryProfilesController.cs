@@ -80,10 +80,16 @@ namespace App_API.Controllers
             var stageEntities = await _batchService.BatchFetchByCompositeKeysAsync<TableEntity>(
                 TableNames.tblRallyStages, stageKeys);
 
-            // Batch fetch rallies (each rally is its own partition)
-            var rallyKeys = rallyIds.Select(rk => (PartitionKey: rk, RowKey: rk)).ToList();
-            var rallyEntities = await _batchService.BatchFetchByCompositeKeysAsync<RallyTableEntity>(
-                TableNames.tblRallyDetails, rallyKeys);
+            // Fetch rally details using point queries (like RescueProfilesController does)
+            var rallyEntities = new Dictionary<string, RallyTableEntity>();
+            foreach (var rallyId in rallyIds)
+            {
+                var rallyResp = await _rallyClient.GetEntityIfExistsAsync<RallyTableEntity>(rallyId, rallyId);
+                if (rallyResp.HasValue)
+                {
+                    rallyEntities[rallyId] = rallyResp.Value;
+                }
+            }
 
             // Build events using batched data
             foreach (var entity in stageIndexEntries)
@@ -106,8 +112,7 @@ namespace App_API.Controllers
                 // Get rally details from batched rally entities
                 string eventName = rallyId;
                 int year = 0;
-                var rallyCompositeKey = $"{rallyId}_{rallyId}";
-                if (rallyEntities.TryGetValue(rallyCompositeKey, out var rallyEntity))
+                if (rallyEntities.TryGetValue(rallyId, out var rallyEntity))
                 {
                     eventName = rallyEntity.EventName ?? rallyId;
                     year = rallyEntity.Year;

@@ -58,17 +58,25 @@ namespace App_API.Controllers
                 var statsEntity = statsResp.Value;
                 _logger.LogDebug("Returning materialized statistics from tblStatisticsLeaderboards");
 
-                var response = JsonSerializer.Deserialize<LeaderboardsResponse>(statsEntity.DriversJson)
-                    ?? new LeaderboardsResponse();
+                var driversStats = JsonSerializer.Deserialize<CategoryStats>(statsEntity.DriversJson) ?? new CategoryStats();
+                var coDriversStats = JsonSerializer.Deserialize<CategoryStats>(statsEntity.CoDriversJson) ?? new CategoryStats();
+                var carsStats = JsonSerializer.Deserialize<CarCategoryStats>(statsEntity.CarsJson) ?? new CarCategoryStats();
+                var woodenSpoonsStats = JsonSerializer.Deserialize<WoodenSpoonsStats>(statsEntity.WoodenSpoonsJson) ?? new WoodenSpoonsStats();
+                var bogeyTimesStats = JsonSerializer.Deserialize<BogeyTimesStats>(statsEntity.BogeyTimesJson) ?? new BogeyTimesStats();
+                var eventsEnteredStats = JsonSerializer.Deserialize<EventsEnteredStats>(statsEntity.EventsEnteredJson) ?? new EventsEnteredStats();
+                var eventsFinishedStats = JsonSerializer.Deserialize<EventsFinishedStats>(statsEntity.EventsFinishedJson) ?? new EventsFinishedStats();
 
-                // CoDrivers, Cars, etc. are also stored
-                response.CoDrivers = JsonSerializer.Deserialize<CategoryStats>(statsEntity.CoDriversJson) ?? new CategoryStats();
-                response.Cars = JsonSerializer.Deserialize<CarCategoryStats>(statsEntity.CarsJson) ?? new CarCategoryStats();
-                response.WoodenSpoons = JsonSerializer.Deserialize<WoodenSpoonsStats>(statsEntity.WoodenSpoonsJson) ?? new WoodenSpoonsStats();
-                response.BogeyTimes = JsonSerializer.Deserialize<BogeyTimesStats>(statsEntity.BogeyTimesJson) ?? new BogeyTimesStats();
-                response.EventsEntered = JsonSerializer.Deserialize<EventsEnteredStats>(statsEntity.EventsEnteredJson) ?? new EventsEnteredStats();
-                response.EventsFinished = JsonSerializer.Deserialize<EventsFinishedStats>(statsEntity.EventsFinishedJson) ?? new EventsFinishedStats();
-                response.GeneratedAt = statsEntity.GeneratedAt;
+                var response = new LeaderboardsResponse
+                {
+                    Drivers = driversStats,
+                    CoDrivers = coDriversStats,
+                    Cars = carsStats,
+                    WoodenSpoons = woodenSpoonsStats,
+                    BogeyTimes = bogeyTimesStats,
+                    EventsEntered = eventsEnteredStats,
+                    EventsFinished = eventsFinishedStats,
+                    GeneratedAt = statsEntity.GeneratedAt,
+                };
 
                 // Use ETag from Table Storage entity for 304 support
                 return CachedResult(response, statsEntity, isLiveData: false);

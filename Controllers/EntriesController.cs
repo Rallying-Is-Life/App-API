@@ -153,13 +153,13 @@ namespace App_API.Controllers
                 items.Add(new
                 {
                     rallyRowKey = e.RallyRowKey,
-                    year = 0, // Could store year in index if needed
-                    eventName = string.Empty, // Could store in index if needed
+                    year = e.Year,
+                    eventName = e.EventName,
                     carNumber = e.RaceNumber,
                     carMake = e.CarMake,
                     carModel = e.CarModel,
-                    driver = string.Empty, // Not in index - could be added
-                    coDriver = string.Empty
+                    driver = e.Driver,
+                    coDriver = e.CoDriver
                 });
             }
 

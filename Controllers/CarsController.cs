@@ -55,44 +55,31 @@ namespace App_API.Controllers
 
             var filter = string.Join(" and ", filterClauses);
 
-            var query = _carClient.QueryAsync<CarTableEntity>(
-                filter: filter,
-                maxPerPage: pageSize);
-
-            var items = new List<CarTableEntity>();
-            int count = 0;
-
-            if (countOnly)
+            // Fetch all matching entities, then order + page in memory.
+            // Azure Table Storage QueryAsync supports client-side Skip/Take via LINQ on IAsyncEnumerable;
+            // server-side Skip is not supported by Azure Table Storage (only Take via maxPerPage continuation tokens).
+            // We fetch all matching records once, order deterministically, then apply Skip/Take to serve page N.
+            var allMatching = new List<CarTableEntity>();
+            await foreach (var c in _carClient.QueryAsync<CarTableEntity>(filter: filter))
             {
-                await foreach (var _ in _carClient.QueryAsync<CarTableEntity>(filter: filter))
-                {
-                    count++;
-                }
-                return Ok(new { count });
+                allMatching.Add(c);
             }
 
-            await foreach (var c in query)
-            {
-                items.Add(c);
-                count++;
-                if (count >= pageSize) break;
-            }
+            var totalCount = allMatching.Count;
 
-            // Also get total count for pagination info
-            var totalCount = 0;
-            await foreach (var _ in _carClient.QueryAsync<CarTableEntity>(filter: filter))
-            {
-                totalCount++;
-            }
-
-            var pagedItems = items
+            var orderedMatching = allMatching
                 .OrderBy(c => c.Make + " " + c.Model + " " + c.VRM)
+                .ToList();
+
+            var pagedItems = orderedMatching
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
                 .ToList();
 
             var response = new { count = totalCount, items = pagedItems };
 
             // Cars list is reference data (rarely changes)
-            return CachedResult(response, items, isLiveData: false);
+            return CachedResult(response, orderedMatching, isLiveData: false);
         }
 
         private static string GetNextChar(string s)

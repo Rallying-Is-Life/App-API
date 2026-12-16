@@ -144,6 +144,7 @@ namespace App_API.Controllers
         }
 
         [HttpGet("/helpneeded/cars")]
+        [AllowAnonymous]
         public async Task<IActionResult> GetCanHelp()
         {
             var items = new List<object>();

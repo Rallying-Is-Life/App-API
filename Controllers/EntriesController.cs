@@ -143,7 +143,7 @@ namespace App_API.Controllers
             return CachedResult(response, isLiveData: false);
         }
 
-        [HttpGet("/helpneeded/cars")]
+        [HttpGet("helpneeded/cars")]
         [AllowAnonymous]
         public async Task<IActionResult> GetCanHelp()
         {

@@ -48,15 +48,24 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            // Group by personRowKey (PartitionKey) and count events
-            var personEventCounts = new Dictionary<string, int>();
+            // Step 1: Get all personRowKeys that have at least one event with the filterRole
+            var personRowKeysWithRole = new HashSet<string>();
             await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.Eq("Role", filterRole)))
             {
-                var personRowKey = e.PartitionKey;
-                if (personEventCounts.ContainsKey(personRowKey))
-                    personEventCounts[personRowKey]++;
-                else
-                    personEventCounts[personRowKey] = 1;
+                personRowKeysWithRole.Add(e.PartitionKey);
+            }
+
+            // Step 2: For each qualifying person, count ALL their events (both Driver and CoDriver)
+            var personEventCounts = new Dictionary<string, int>();
+            foreach (var personRowKey in personRowKeysWithRole)
+            {
+                await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(personRowKey)))
+                {
+                    if (personEventCounts.ContainsKey(personRowKey))
+                        personEventCounts[personRowKey]++;
+                    else
+                        personEventCounts[personRowKey] = 1;
+                }
             }
 
             // Batch fetch all person details in one or few queries

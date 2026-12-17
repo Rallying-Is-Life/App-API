@@ -332,17 +332,24 @@ namespace App_API.Controllers
             foreach (var sr in stageResults)
             {
                 bool hasStageInfo = stagesDict.TryGetValue(sr.StageSequenceInt, out var stageInfo);
+                var isPenaltyOnly = sr.StageSequenceInt == 0 && 
+                                   (string.Equals(sr.StageType, "RoadSection", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(sr.StageType, "Service", StringComparison.OrdinalIgnoreCase));
                 if (!hasStageInfo)
                 {
                     _logger.LogWarning("GetEntrantDetail: rally={RallyRowKey} entrant={EntrantId} stageSeq={StageSeq} not found in stagesDict", id, entrantId, sr.StageSequenceInt);
                     stageInfo = (string.Empty, string.Empty, null, null);
                 }
                 stagePositions.TryGetValue(sr.StageSequenceInt, out var pos);
+                
+                // For penalty-only entries (RoadSection/Service with stageSequence 000), use "Penalty" as stage name
+                var displayStageName = isPenaltyOnly ? "Penalty" : stageInfo.StageName;
+                
                 stages.Add(new
                 {
                     stageSequence = sr.StageSequenceInt,
-                    stageName = stageInfo.StageName,
-                    stageType = stageInfo.StageType,
+                    stageName = displayStageName,
+                    stageType = sr.StageType,
                     timeSeconds = sr.TimeSeconds,
                     status = sr.Status,
                     retirementReason = sr.RetirementReason,
@@ -351,7 +358,11 @@ namespace App_API.Controllers
                     bogeyTimeSeconds = stageInfo.BogeyTimeSeconds,
                     maxTimeSeconds = stageInfo.MaxTimeSeconds,
                     overallPosition = pos.OverallPosition > 0 ? pos.OverallPosition : (int?)null,
-                    classPosition = pos.ClassPosition > 0 ? pos.ClassPosition : (int?)null
+                    classPosition = pos.ClassPosition > 0 ? pos.ClassPosition : (int?)null,
+                    stagePenaltySeconds = sr.StagePenaltySeconds,
+                    roadPenaltySeconds = sr.RoadPenaltySeconds,
+                    servicePenaltySeconds = sr.ServicePenaltySeconds,
+                    totalPenaltySeconds = sr.TotalPenaltySeconds
                 });
             }
 

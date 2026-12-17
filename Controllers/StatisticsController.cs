@@ -7,7 +7,6 @@ using Azure.Data.Tables;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
-using App_API.Utilities;
 
 namespace App_API.Controllers
 {
@@ -84,7 +83,7 @@ namespace App_API.Controllers
 
             _logger.LogInformation("Materialized statistics not found, computing from table storage (fallback)");
 
-            // Fallback: compute from table storage (original logic)
+            // Fallback: compute from table storage
             return await ComputeAndCacheLeaderboardsAsync();
         }
 
@@ -167,11 +166,42 @@ namespace App_API.Controllers
             }
 
             var personCache = await _batchService.BatchFetchPeopleDetailsAsync(personRowKeys);
+            var personCacheDict = personCache.ToDictionary(
+                kvp => kvp.Key,
+                kvp => (kvp.Value.FirstName, kvp.Value.Surname, kvp.Value.FlagCode));
 
-            // 6. Aggregate statistics
-            var driverStats = new Dictionary<string, PersonAggregator>(); // key: personRowKey
+            // 6. Compute statistics using the same logic as Admin (for fallback consistency)
+            var response = ComputeGlobalStatistics(
+                allLeaderboardEntries,
+                entryDict,
+                bogeyHitsByEntrant,
+                personCacheDict);
+
+            // 7. Write to materialized statistics table for instant future reads
+            await WriteMaterializedStatisticsAsync(response);
+
+            // Cache in memory as well
+            _cache.Set("statistics:leaderboards", response, TimeSpan.FromHours(1));
+
+            return CachedResult(response, isLiveData: false);
+        }
+
+        private LeaderboardsResponse ComputeGlobalStatistics(
+            List<(string RallyRowKey, RallyLeaderboardEntity Entry)> allLeaderboardEntries,
+            Dictionary<string, EventEntryTableEntity> entryDict,
+            Dictionary<string, int> bogeyHitsByEntrant,
+            Dictionary<string, (string FirstName, string Surname, string FlagCode)> personCache)
+        {
+            var driverStats = new Dictionary<string, PersonAggregator>();
             var coDriverStats = new Dictionary<string, PersonAggregator>();
-            var carStats = new Dictionary<string, CarAggregator>(); // key: VRM
+            var carStats = new Dictionary<string, CarAggregator>();
+
+            // Deduplication sets:
+            // - People: (PersonRowKey, RallyId) for linked; (fallbackKey, RallyId) for unlinked
+            // - Cars: (CarRowKey, RallyId) - using stable CarRowKey identifier
+            var driverRallySeen = new HashSet<(string PersonKey, string RallyId)>();
+            var coDriverRallySeen = new HashSet<(string PersonKey, string RallyId)>();
+            var carRallySeen = new HashSet<(string CarKey, string RallyId)>();
 
             foreach (var (rallyRowKey, lb) in allLeaderboardEntries)
             {
@@ -179,138 +209,197 @@ namespace App_API.Controllers
                 if (!entryDict.TryGetValue(entryKey, out var entry))
                     continue;
 
-                // Driver stats
-                if (!string.IsNullOrEmpty(entry.DriverPersonRowKey))
+                bool driverHasPerson = !string.IsNullOrEmpty(entry.DriverPersonRowKey);
+                bool coDriverHasPerson = !string.IsNullOrEmpty(entry.CoDriverPersonRowKey);
+                bool carHasRowKey = !string.IsNullOrEmpty(entry.CarRowKey);
+
+                // Determine identity keys for deduplication
+                string driverKey = driverHasPerson
+                    ? entry.DriverPersonRowKey
+                    : BuildFallbackPersonKey(entry.DriverName, entry.DriverNat);
+                string coDriverKey = coDriverHasPerson
+                    ? entry.CoDriverPersonRowKey
+                    : BuildFallbackPersonKey(entry.CoDriverName, entry.CoDriverNat);
+                string carKey = carHasRowKey ? entry.CarRowKey : entry.VRM; // Fallback to VRM if no CarRowKey
+
+                // Track whether this is the first time we see this entity in this rally
+                bool isFirstDriverInRally = false;
+                bool isFirstCoDriverInRally = false;
+                bool isFirstCarInRally = false;
+
+                if (!string.IsNullOrEmpty(driverKey))
                 {
-                    var agg = driverStats.GetValueOrDefault(entry.DriverPersonRowKey);
-                    if (agg == null)
-                    {
-                        personCache.TryGetValue(entry.DriverPersonRowKey, out var person);
-                        agg = new PersonAggregator
-                        {
-                            PersonRowKey = entry.DriverPersonRowKey,
-                            FirstName = person.FirstName,
-                            Surname = person.Surname,
-                            FlagCode = person.FlagCode
-                        };
-                        driverStats[entry.DriverPersonRowKey] = agg;
-                    }
-                    agg.Starts++;
-                    agg.EventsEntered++;
-                    if (lb.Status == "Finished") agg.EventsFinished++;
-                    if (lb.OverallPosition == 1) agg.OverallWins++;
-                    if (lb.ClassPosition == 1) agg.ClassWins++;
-                    if (lb.Status != "Finished") agg.Retirements++;
-                    var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
-                    agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
-                }
-                else if (!string.IsNullOrEmpty(entry.DriverName))
-                {
-                    var nameKey = $"name_{entry.DriverName}";
-                    var agg = driverStats.GetValueOrDefault(nameKey);
-                    if (agg == null)
-                    {
-                        agg = new PersonAggregator
-                        {
-                            PersonRowKey = nameKey,
-                            FirstName = entry.DriverName.Split(' ')[0],
-                            Surname = entry.DriverName.Split(' ').Length > 1 ? entry.DriverName.Split(' ')[1] : "",
-                            FlagCode = FlagHelper.ParseFlagCode(entry.DriverNat, "")
-                        };
-                        driverStats[nameKey] = agg;
-                    }
-                    agg.Starts++;
-                    agg.EventsEntered++;
-                    if (lb.Status == "Finished") agg.EventsFinished++;
-                    if (lb.OverallPosition == 1) agg.OverallWins++;
-                    if (lb.ClassPosition == 1) agg.ClassWins++;
-                    if (lb.Status != "Finished") agg.Retirements++;
-                    var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
-                    agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
+                    var key = (driverKey, rallyRowKey);
+                    isFirstDriverInRally = !driverRallySeen.Contains(key);
+                    if (isFirstDriverInRally) driverRallySeen.Add(key);
                 }
 
-                // Co-Driver stats
-                if (!string.IsNullOrEmpty(entry.CoDriverPersonRowKey))
+                if (!string.IsNullOrEmpty(coDriverKey))
                 {
-                    var agg = coDriverStats.GetValueOrDefault(entry.CoDriverPersonRowKey);
-                    if (agg == null)
-                    {
-                        personCache.TryGetValue(entry.CoDriverPersonRowKey, out var person);
-                        agg = new PersonAggregator
-                        {
-                            PersonRowKey = entry.CoDriverPersonRowKey,
-                            FirstName = person.FirstName,
-                            Surname = person.Surname,
-                            FlagCode = person.FlagCode
-                        };
-                        coDriverStats[entry.CoDriverPersonRowKey] = agg;
-                    }
-                    agg.Starts++;
-                    agg.EventsEntered++;
-                    if (lb.Status == "Finished") agg.EventsFinished++;
-                    if (lb.OverallPosition == 1) agg.OverallWins++;
-                    if (lb.ClassPosition == 1) agg.ClassWins++;
-                    if (lb.Status != "Finished") agg.Retirements++;
-                    var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
-                    agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
-                }
-                else if (!string.IsNullOrEmpty(entry.CoDriverName))
-                {
-                    var nameKey = $"name_{entry.CoDriverName}";
-                    var agg = coDriverStats.GetValueOrDefault(nameKey);
-                    if (agg == null)
-                    {
-                        agg = new PersonAggregator
-                        {
-                            PersonRowKey = nameKey,
-                            FirstName = entry.CoDriverName.Split(' ')[0],
-                            Surname = entry.CoDriverName.Split(' ').Length > 1 ? entry.CoDriverName.Split(' ')[1] : "",
-                            FlagCode = FlagHelper.ParseFlagCode(entry.CoDriverNat, "")
-                        };
-                        coDriverStats[nameKey] = agg;
-                    }
-                    agg.Starts++;
-                    agg.EventsEntered++;
-                    if (lb.Status == "Finished") agg.EventsFinished++;
-                    if (lb.OverallPosition == 1) agg.OverallWins++;
-                    if (lb.ClassPosition == 1) agg.ClassWins++;
-                    if (lb.Status != "Finished") agg.Retirements++;
-                    var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
-                    agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
+                    var key = (coDriverKey, rallyRowKey);
+                    isFirstCoDriverInRally = !coDriverRallySeen.Contains(key);
+                    if (isFirstCoDriverInRally) coDriverRallySeen.Add(key);
                 }
 
-                // Car stats (by VRM)
-                if (!string.IsNullOrEmpty(entry.VRM))
+                if (!string.IsNullOrEmpty(carKey))
                 {
-                    var agg = carStats.GetValueOrDefault(entry.VRM);
+                    var key = (carKey, rallyRowKey);
+                    isFirstCarInRally = !carRallySeen.Contains(key);
+                    if (isFirstCarInRally) carRallySeen.Add(key);
+                }
+
+                // Driver stats - aggregate for both linked and unlinked (using fallback key)
+                if (!string.IsNullOrEmpty(driverKey))
+                {
+                    var agg = driverStats.GetValueOrDefault(driverKey);
+                    if (agg == null)
+                    {
+                        if (driverHasPerson)
+                        {
+                            personCache.TryGetValue(entry.DriverPersonRowKey, out var person);
+                            agg = new PersonAggregator
+                            {
+                                PersonRowKey = entry.DriverPersonRowKey,
+                                FirstName = person.FirstName,
+                                Surname = person.Surname,
+                                FlagCode = person.FlagCode,
+                                IsLinked = true
+                            };
+                        }
+                        else
+                        {
+                            // Unlinked person - use fallback identity
+                            agg = new PersonAggregator
+                            {
+                                PersonRowKey = driverKey,
+                                FirstName = ExtractFirstName(entry.DriverName),
+                                Surname = ExtractSurname(entry.DriverName),
+                                FlagCode = FlagHelper.ParseFlagCode(entry.DriverNat, ""),
+                                IsLinked = false
+                            };
+                        }
+                        driverStats[driverKey] = agg;
+                    }
+
+                    agg.Starts++; // Every entry = one start
+
+                    if (isFirstDriverInRally)
+                    {
+                        agg.EventsEntered++; // First time in this rally = one event entered
+                        if (lb.Status == "Finished") agg.EventsFinished++;
+                        // Only count as overall win if rally is finished AND position is 1
+                        if (lb.Status == "Finished" && lb.OverallPosition == 1)
+                        {
+                            agg.OverallWins++;
+                        }
+                        // Only count as class win if rally is finished AND position is 1
+                        if (lb.Status == "Finished" && lb.ClassPosition == 1)
+                        {
+                            agg.ClassWins++;
+                        }
+                        // Only genuine retirements
+                        if (lb.Status == "Retired") agg.Retirements++;
+                        var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
+                        agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
+                    }
+                }
+
+                // Co-Driver stats - aggregate for both linked and unlinked (using fallback key)
+                if (!string.IsNullOrEmpty(coDriverKey))
+                {
+                    var agg = coDriverStats.GetValueOrDefault(coDriverKey);
+                    if (agg == null)
+                    {
+                        if (coDriverHasPerson)
+                        {
+                            personCache.TryGetValue(entry.CoDriverPersonRowKey, out var person);
+                            agg = new PersonAggregator
+                            {
+                                PersonRowKey = entry.CoDriverPersonRowKey,
+                                FirstName = person.FirstName,
+                                Surname = person.Surname,
+                                FlagCode = person.FlagCode,
+                                IsLinked = true
+                            };
+                        }
+                        else
+                        {
+                            // Unlinked person - use fallback identity
+                            agg = new PersonAggregator
+                            {
+                                PersonRowKey = coDriverKey,
+                                FirstName = ExtractFirstName(entry.CoDriverName),
+                                Surname = ExtractSurname(entry.CoDriverName),
+                                FlagCode = FlagHelper.ParseFlagCode(entry.CoDriverNat, ""),
+                                IsLinked = false
+                            };
+                        }
+                        coDriverStats[coDriverKey] = agg;
+                    }
+
+                    agg.Starts++;
+
+                    if (isFirstCoDriverInRally)
+                    {
+                        agg.EventsEntered++;
+                        if (lb.Status == "Finished") agg.EventsFinished++;
+                        if (lb.Status == "Finished" && lb.OverallPosition == 1)
+                        {
+                            agg.OverallWins++;
+                        }
+                        if (lb.Status == "Finished" && lb.ClassPosition == 1)
+                        {
+                            agg.ClassWins++;
+                        }
+                        if (lb.Status == "Retired") agg.Retirements++;
+                        var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
+                        agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
+                    }
+                }
+
+                // Car stats - deduplicate by CarRowKey (stable identifier) per rally
+                if (!string.IsNullOrEmpty(carKey))
+                {
+                    var agg = carStats.GetValueOrDefault(carKey);
                     if (agg == null)
                     {
                         agg = new CarAggregator
                         {
+                            CarRowKey = carKey,
                             VRM = entry.VRM,
                             Make = entry.CarMake,
-                            Model = entry.CarModel,
-                            CarRowKey = entry.CarRowKey
+                            Model = entry.CarModel
                         };
-                        carStats[entry.VRM] = agg;
+                        carStats[carKey] = agg;
                     }
-                    if (string.IsNullOrEmpty(agg.CarRowKey) && !string.IsNullOrEmpty(entry.CarRowKey))
-                    {
-                        agg.CarRowKey = entry.CarRowKey;
-                    }
+                    // Update display fields if we have better info
+                    if (string.IsNullOrEmpty(agg.VRM) && !string.IsNullOrEmpty(entry.VRM)) agg.VRM = entry.VRM;
+                    if (string.IsNullOrEmpty(agg.Make) && !string.IsNullOrEmpty(entry.CarMake)) agg.Make = entry.CarMake;
+                    if (string.IsNullOrEmpty(agg.Model) && !string.IsNullOrEmpty(entry.CarModel)) agg.Model = entry.CarModel;
+
                     agg.Starts++;
-                    agg.EventsEntered++;
-                    if (lb.Status == "Finished") agg.EventsFinished++;
-                    if (lb.OverallPosition == 1) agg.OverallWins++;
-                    if (lb.ClassPosition == 1) agg.ClassWins++;
-                    if (lb.Status != "Finished") agg.Retirements++;
-                    var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
-                    agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
+
+                    if (isFirstCarInRally)
+                    {
+                        agg.EventsEntered++;
+                        if (lb.Status == "Finished") agg.EventsFinished++;
+                        if (lb.Status == "Finished" && lb.OverallPosition == 1)
+                        {
+                            agg.OverallWins++;
+                        }
+                        if (lb.Status == "Finished" && lb.ClassPosition == 1)
+                        {
+                            agg.ClassWins++;
+                        }
+                        if (lb.Status == "Retired") agg.Retirements++;
+                        var bogeyKey = $"{rallyRowKey}_{lb.RowKey}";
+                        agg.BogeyHits += bogeyHitsByEntrant.GetValueOrDefault(bogeyKey, 0);
+                    }
                 }
             }
 
-            // 7. Build response
-            var response = new LeaderboardsResponse
+            // Build response
+            return new LeaderboardsResponse
             {
                 Drivers = BuildCategoryStats(driverStats.Values),
                 CoDrivers = BuildCategoryStats(coDriverStats.Values),
@@ -321,14 +410,6 @@ namespace App_API.Controllers
                 EventsFinished = BuildEventsFinished(driverStats.Values, coDriverStats.Values, carStats.Values),
                 GeneratedAt = DateTimeOffset.UtcNow
             };
-
-            // 8. Write to materialized statistics table for instant future reads
-            await WriteMaterializedStatisticsAsync(response);
-
-            // Cache in memory as well
-            _cache.Set("statistics:leaderboards", response, TimeSpan.FromHours(1));
-
-            return CachedResult(response, isLiveData: false);
         }
 
         private async Task WriteMaterializedStatisticsAsync(LeaderboardsResponse response)
@@ -357,6 +438,28 @@ namespace App_API.Controllers
             {
                 _logger.LogError(ex, "Failed to write materialized statistics");
             }
+        }
+
+        private static string BuildFallbackPersonKey(string? name, string? nationality)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "";
+            var normalizedName = string.Join(" ", name.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
+            var normNat = (nationality ?? "").ToLowerInvariant();
+            return $"unlinked_{normNat}_{normalizedName}";
+        }
+
+        private static string ExtractFirstName(string? fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName)) return "";
+            var parts = fullName.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length > 0 ? parts[0] : "";
+        }
+
+        private static string ExtractSurname(string? fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName)) return "";
+            var parts = fullName.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length > 1 ? string.Join(" ", parts.Skip(1)) : "";
         }
 
         private static CategoryStats BuildCategoryStats(IEnumerable<PersonAggregator> stats)
@@ -460,7 +563,8 @@ namespace App_API.Controllers
                         "events-entered" => s.EventsEntered,
                         "events-finished" => s.EventsFinished,
                         _ => 0
-                    }) / s.Starts, 3) : 0
+                    }) / s.Starts, 3) : 0,
+                    IsLinked = s.IsLinked
                 })
                 .ToList();
         }
@@ -472,10 +576,10 @@ namespace App_API.Controllers
                 .Select((s, i) => new RankedCar
                 {
                     Rank = i + 1,
+                    CarRowKey = s.CarRowKey,
                     VRM = s.VRM,
                     Make = s.Make,
                     Model = s.Model,
-                    CarRowKey = s.CarRowKey,
                     Value = category switch
                     {
                         "overall" => s.OverallWins,
@@ -516,14 +620,15 @@ namespace App_API.Controllers
             public int EventsEntered { get; set; }
             public int EventsFinished { get; set; }
             public int LastWinYear { get; set; }
+            public bool IsLinked { get; set; } = true;
         }
 
         private class CarAggregator
         {
+            public string CarRowKey { get; set; } = "";
             public string VRM { get; set; } = "";
             public string Make { get; set; } = "";
             public string Model { get; set; } = "";
-            public string CarRowKey { get; set; } = "";
             public int Starts { get; set; }
             public int OverallWins { get; set; }
             public int ClassWins { get; set; }
@@ -597,15 +702,16 @@ namespace App_API.Controllers
             public int Value { get; set; }
             public int Starts { get; set; }
             public double WinRate { get; set; }
+            public bool IsLinked { get; set; } = true;
         }
 
         public class RankedCar
         {
             public int Rank { get; set; }
+            public string CarRowKey { get; set; } = "";
             public string VRM { get; set; } = "";
             public string Make { get; set; } = "";
             public string Model { get; set; } = "";
-            public string CarRowKey { get; set; } = "";
             public int Value { get; set; }
             public int Starts { get; set; }
             public double WinRate { get; set; }

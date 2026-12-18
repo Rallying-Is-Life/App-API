@@ -33,7 +33,9 @@ namespace App_API.Controllers
             FilterInputValidator.ValidateGuid("id", id);
 
             // Get person details
-            string firstName = "", surname = "", country = "", region = "";
+            string firstName = "", surname = "", country = "", region = "", nickname = "";
+            NicknamePosition? nicknamePosition = null;
+            string nicknamePositionStr = null;
             TableEntity personEntity = null;
             await foreach (var p in _peopleClient.QueryAsync<TableEntity>(filter: ODataFilter.RowKeyEq(id), maxPerPage: 1))
             {
@@ -47,6 +49,11 @@ namespace App_API.Controllers
             surname = personEntity.GetString("Surname") ?? "";
             country = personEntity.GetString("Country") ?? "";
             region = personEntity.GetString("Region") ?? "";
+            nickname = personEntity.GetString("Nickname") ?? "";
+            nicknamePositionStr = personEntity.GetString("NicknamePosition");
+            nicknamePosition = nicknamePositionStr != null
+                ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), nicknamePositionStr)
+                : null as NicknamePosition?;
 
             var displayNat = !string.IsNullOrEmpty(region) ? region : country;
             var flagCode = FlagHelper.ParseFlagCode(country, region);
@@ -66,6 +73,8 @@ namespace App_API.Controllers
                     personRowKey = id,
                     firstName = firstName,
                     surname = surname,
+                    nickname = nickname,
+                    nicknamePosition = nicknamePosition?.ToString(),
                     nationality = displayNat,
                     flagCode = flagCode,
                     events = events
@@ -221,8 +230,11 @@ namespace App_API.Controllers
                 personRowKey = id,
                 firstName = firstName,
                 surname = surname,
+                nickname = nickname,
+                nicknamePosition = nicknamePosition?.ToString(),
                 nationality = displayNat,
                 flagCode = flagCode,
+                displayName = NameFormatter.FormatDisplayName(firstName, surname, nickname, nicknamePosition),
                 events = events
             });
         }

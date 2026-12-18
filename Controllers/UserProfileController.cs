@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using App_API.Models;
 using App_API.Services;
+using App_API.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
@@ -79,16 +80,25 @@ namespace App_API.Controllers
             var surname = existingEntity.GetString("Surname") ?? string.Empty;
             var country = existingEntity.GetString("Country") ?? string.Empty;
             var region = existingEntity.GetString("Region") ?? string.Empty;
+            var nickname = existingEntity.GetString("Nickname") ?? string.Empty;
+            var nicknamePositionStr = existingEntity.GetString("NicknamePosition");
+            var nicknamePosition = nicknamePositionStr != null
+                ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), nicknamePositionStr)
+                : null as NicknamePosition?;
             var entraOid = existingEntity.GetString("EntraOid") ?? string.Empty;
             var competitorLicense = existingEntity.GetString("CompetitorLicense") ?? string.Empty;
             var marshalLicense = existingEntity.GetString("MarshalLicense") ?? string.Empty;
             var flagCode = FlagHelper.ParseFlagCode(country, region);
+            var displayName = NameFormatter.FormatDisplayName(firstName, surname, nickname, nicknamePosition);
 
             return Ok(new
             {
                 personRowKey = existingEntity.RowKey,
                 firstName,
                 surname,
+                nickname,
+                nicknamePosition = nicknamePosition?.ToString(),
+                displayName,
                 country,
                 region,
                 entraOid,
@@ -128,6 +138,10 @@ namespace App_API.Controllers
                 existingEntity["Country"] = request.Country;
             if (request.Region != null)
                 existingEntity["Region"] = request.Region;
+            if (!string.IsNullOrEmpty(request.Nickname))
+                existingEntity["Nickname"] = request.Nickname;
+            if (request.NicknamePosition != null)
+                existingEntity["NicknamePosition"] = request.NicknamePosition?.ToString();
 
             // Recalculate FlagCode
             var country = existingEntity.GetString("Country") ?? string.Empty;
@@ -137,11 +151,23 @@ namespace App_API.Controllers
 
             await _peopleClient.UpdateEntityAsync(existingEntity, existingEntity.ETag, TableUpdateMode.Replace);
 
+            var updatedNickname = existingEntity.GetString("Nickname") ?? string.Empty;
+            var updatedNicknamePositionStr = existingEntity.GetString("NicknamePosition");
+            var updatedNicknamePosition = updatedNicknamePositionStr != null
+                ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), updatedNicknamePositionStr)
+                : null as NicknamePosition?;
+
             return Ok(new
             {
                 personRowKey = existingEntity.RowKey,
                 firstName = existingEntity.GetString("FirstName") ?? string.Empty,
                 surname = existingEntity.GetString("Surname") ?? string.Empty,
+                nickname = updatedNickname,
+                nicknamePosition = updatedNicknamePosition?.ToString(),
+                displayName = NameFormatter.FormatDisplayName(
+                    existingEntity.GetString("FirstName") ?? string.Empty,
+                    existingEntity.GetString("Surname") ?? string.Empty,
+                    updatedNickname, updatedNicknamePosition),
                 country = existingEntity.GetString("Country") ?? string.Empty,
                 region = existingEntity.GetString("Region") ?? string.Empty,
                 entraOid = existingEntity.GetString("EntraOid") ?? string.Empty,
@@ -156,6 +182,8 @@ namespace App_API.Controllers
     {
         public string? FirstName { get; set; }
         public string? Surname { get; set; }
+        public string? Nickname { get; set; }
+        public NicknamePosition? NicknamePosition { get; set; }
         public string? Country { get; set; }
         public string? Region { get; set; }
     }

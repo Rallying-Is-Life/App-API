@@ -79,27 +79,37 @@ namespace App_API.Controllers
                 var eventCount = kvp.Value;
 
                 string first = "", surname = "", country = "", region = "";
+                string? nickname = null;
+                NicknamePosition? nicknamePosition = null;
                 if (personDetails.TryGetValue(personRowKey, out var details))
                 {
                     first = details.FirstName;
                     surname = details.Surname;
                     country = details.Country;
                     region = details.Region;
+                    nickname = details.Nickname;
+                    nicknamePosition = details.NicknamePosition;
                 }
 
-                // Apply search filter if provided
+                var displayName = NameFormatter.FormatDisplayName(first, surname, nickname, nicknamePosition);
+
+                // Apply search filter if provided — match first name, surname,
+                // nickname, display name, country and region so people are
+                // discoverable regardless of nickname position.
                 if (!string.IsNullOrWhiteSpace(q))
                 {
                     var qq = q.ToLower();
                     var matches = (first ?? "").ToLower().Contains(qq)
                                || (surname ?? "").ToLower().Contains(qq)
+                               || (nickname ?? "").ToLower().Contains(qq)
+                               || displayName.ToLower().Contains(qq)
                                || (country ?? "").ToLower().Contains(qq)
                                || (region ?? "").ToLower().Contains(qq);
                     if (!matches) continue;
                 }
 
                 string flagCode = FlagHelper.ParseFlagCode(country, region);
-                people.Add(new { personRowKey, firstName = first, surname, country = country, region = region, role = filterRole, eventCount = eventCount, flagCode = flagCode });
+                people.Add(new { personRowKey, firstName = first, surname, nickname, nicknamePosition = nicknamePosition?.ToString(), displayName, country = country, region = region, role = filterRole, eventCount = eventCount, flagCode = flagCode });
             }
 
             var totalCount = people.Count;
@@ -129,9 +139,9 @@ namespace App_API.Controllers
         /// Batch fetches person details for the given RowKeys using chunked OR filters.
         /// Returns a dictionary keyed by personRowKey for O(1) lookup.
         /// </summary>
-        private async Task<Dictionary<string, (string FirstName, string Surname, string Country, string Region)>> FetchPersonDetailsBatch(IEnumerable<string> personRowKeys)
+        private async Task<Dictionary<string, (string FirstName, string Surname, string Country, string Region, string? Nickname, NicknamePosition? NicknamePosition)>> FetchPersonDetailsBatch(IEnumerable<string> personRowKeys)
         {
-            var result = new Dictionary<string, (string FirstName, string Surname, string Country, string Region)>(StringComparer.OrdinalIgnoreCase);
+            var result = new Dictionary<string, (string FirstName, string Surname, string Country, string Region, string? Nickname, NicknamePosition? NicknamePosition)>(StringComparer.OrdinalIgnoreCase);
             var keys = personRowKeys.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (keys.Count == 0)
                 return result;
@@ -146,7 +156,6 @@ namespace App_API.Controllers
                 var batch = keys.Skip(i).Take(batchSize).ToList();
                 var rowKeyFilters = batch.Select(k => ODataFilter.RowKeyEq(k));
                 var filter = ODataFilter.Or(rowKeyFilters.ToArray());
-
                 await foreach (var entity in _peopleClient.QueryAsync<TableEntity>(filter: filter))
                 {
                     var rowKey = entity.RowKey;
@@ -154,7 +163,12 @@ namespace App_API.Controllers
                     var surname = entity.GetString("Surname") ?? "";
                     var country = entity.GetString("Country") ?? "";
                     var region = entity.GetString("Region") ?? "";
-                    result[rowKey] = (firstName, surname, country, region);
+                    var nickname = entity.GetString("Nickname");
+                    var nicknamePositionStr = entity.GetString("NicknamePosition");
+                    var nicknamePosition = nicknamePositionStr != null
+                        ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), nicknamePositionStr)
+                        : null as NicknamePosition?;
+                    result[rowKey] = (firstName, surname, country, region, nickname, nicknamePosition);
                 }
             }
 

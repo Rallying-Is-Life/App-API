@@ -2,9 +2,9 @@ using App_API.Models;
 using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Azure.Data.Tables;
 using App_API.Utilities;
-using Microsoft.Extensions.Logging;
 
 namespace App_API.Controllers
 {
@@ -79,7 +79,16 @@ namespace App_API.Controllers
                 HttpContext.RequestAborted);
 
             // Batch fetch all person details in one or few queries
-            var personDetails = await FetchPersonDetailsBatch(personEventCounts.Keys);
+            var personDetails = new Dictionary<string, (string FirstName, string Surname, string Country, string Region, string? Nickname, NicknamePosition? NicknamePosition)>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                personDetails = await FetchPersonDetailsBatch(personEventCounts.Keys);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to batch-fetch person details for keys {Keys}. Returning empty list.", string.Join(",", personEventCounts.Keys));
+                personDetails = new Dictionary<string, (string FirstName, string Surname, string Country, string Region, string? Nickname, NicknamePosition? NicknamePosition)>(StringComparer.OrdinalIgnoreCase);
+            }
 
             // Build list of people with details
             var people = new List<object>();
@@ -170,9 +179,9 @@ namespace App_API.Controllers
                     var region = entity.GetString("Region") ?? "";
                     var nickname = entity.GetString("Nickname");
                     var nicknamePositionStr = entity.GetString("NicknamePosition");
-                    var nicknamePosition = nicknamePositionStr != null
-                        ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), nicknamePositionStr)
-                        : null as NicknamePosition?;
+                    NicknamePosition? nicknamePosition = null;
+                    if (nicknamePositionStr != null && Enum.TryParse<NicknamePosition>(nicknamePositionStr, out var parsedPosition))
+                        nicknamePosition = parsedPosition;
                     result[rowKey] = (firstName, surname, country, region, nickname, nicknamePosition);
                 }
             }

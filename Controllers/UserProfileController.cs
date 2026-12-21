@@ -82,9 +82,9 @@ namespace App_API.Controllers
             var region = existingEntity.GetString("Region") ?? string.Empty;
             var nickname = existingEntity.GetString("Nickname") ?? string.Empty;
             var nicknamePositionStr = existingEntity.GetString("NicknamePosition");
-            var nicknamePosition = nicknamePositionStr != null
-                ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), nicknamePositionStr)
-                : null as NicknamePosition?;
+            NicknamePosition? nicknamePosition = null;
+            if (nicknamePositionStr != null && Enum.TryParse<NicknamePosition>(nicknamePositionStr, out var parsedPosition))
+                nicknamePosition = parsedPosition;
             var entraOid = existingEntity.GetString("EntraOid") ?? string.Empty;
             var competitorLicense = existingEntity.GetString("CompetitorLicense") ?? string.Empty;
             var marshalLicense = existingEntity.GetString("MarshalLicense") ?? string.Empty;
@@ -153,9 +153,11 @@ namespace App_API.Controllers
 
             var updatedNickname = existingEntity.GetString("Nickname") ?? string.Empty;
             var updatedNicknamePositionStr = existingEntity.GetString("NicknamePosition");
-            var updatedNicknamePosition = updatedNicknamePositionStr != null
-                ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), updatedNicknamePositionStr)
-                : null as NicknamePosition?;
+            NicknamePosition? updatedNicknamePosition = updatedNicknamePositionStr != null
+                    ? Enum.TryParse<NicknamePosition>(updatedNicknamePositionStr, out var parsedPosition)
+                        ? parsedPosition
+                        : null
+                    : null;
 
             return Ok(new
             {

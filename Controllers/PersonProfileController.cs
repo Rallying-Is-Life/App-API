@@ -51,9 +51,8 @@ namespace App_API.Controllers
             region = personEntity.GetString("Region") ?? "";
             nickname = personEntity.GetString("Nickname") ?? "";
             nicknamePositionStr = personEntity.GetString("NicknamePosition");
-            nicknamePosition = nicknamePositionStr != null
-                ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), nicknamePositionStr)
-                : null as NicknamePosition?;
+            if (nicknamePositionStr != null && Enum.TryParse<NicknamePosition>(nicknamePositionStr, out var parsedPosition))
+                nicknamePosition = parsedPosition;
 
             var displayNat = !string.IsNullOrEmpty(region) ? region : country;
             var flagCode = FlagHelper.ParseFlagCode(country, region);

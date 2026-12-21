@@ -2,6 +2,7 @@ using App_API.Models;
 using App_API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Azure.Data.Tables;
 using App_API.Utilities;
 
@@ -13,11 +14,13 @@ namespace App_API.Controllers
     {
         private readonly TableClient _personIndexClient;
         private readonly TableClient _peopleClient;
+        private readonly ILogger<PeopleController> _logger;
 
-        public PeopleController(TableClientFactory tableFactory)
+        public PeopleController(TableClientFactory tableFactory, ILogger<PeopleController> logger)
         {
             _personIndexClient = tableFactory.GetClient(TableNames.tblPersonEventIndex);
             _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
+            _logger = logger;
         }
 
         [HttpGet]
@@ -69,7 +72,16 @@ namespace App_API.Controllers
             }
 
             // Batch fetch all person details in one or few queries
-            var personDetails = await FetchPersonDetailsBatch(personEventCounts.Keys);
+            var personDetails = new Dictionary<string, (string FirstName, string Surname, string Country, string Region, string? Nickname, NicknamePosition? NicknamePosition)>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                personDetails = await FetchPersonDetailsBatch(personEventCounts.Keys);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to batch-fetch person details for keys {Keys}. Returning empty list.", string.Join(",", personEventCounts.Keys));
+                personDetails = new Dictionary<string, (string FirstName, string Surname, string Country, string Region, string? Nickname, NicknamePosition? NicknamePosition)>(StringComparer.OrdinalIgnoreCase);
+            }
 
             // Build list of people with details
             var people = new List<object>();
@@ -165,9 +177,9 @@ namespace App_API.Controllers
                     var region = entity.GetString("Region") ?? "";
                     var nickname = entity.GetString("Nickname");
                     var nicknamePositionStr = entity.GetString("NicknamePosition");
-                    var nicknamePosition = nicknamePositionStr != null
-                        ? (NicknamePosition)Enum.Parse(typeof(NicknamePosition), nicknamePositionStr)
-                        : null as NicknamePosition?;
+                    NicknamePosition? nicknamePosition = null;
+                    if (nicknamePositionStr != null && Enum.TryParse<NicknamePosition>(nicknamePositionStr, out var parsedPosition))
+                        nicknamePosition = parsedPosition;
                     result[rowKey] = (firstName, surname, country, region, nickname, nicknamePosition);
                 }
             }

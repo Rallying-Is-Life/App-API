@@ -14,12 +14,14 @@ namespace App_API.Controllers
     {
         private readonly TableClient _personIndexClient;
         private readonly TableClient _peopleClient;
+        private readonly TableStorageBatchService _batchService;
         private readonly ILogger<PeopleController> _logger;
 
-        public PeopleController(TableClientFactory tableFactory, ILogger<PeopleController> logger)
+        public PeopleController(TableClientFactory tableFactory, TableStorageBatchService batchService, ILogger<PeopleController> logger)
         {
             _personIndexClient = tableFactory.GetClient(TableNames.tblPersonEventIndex);
             _peopleClient = tableFactory.GetClient(TableNames.tblPeople);
+            _batchService = batchService;
             _logger = logger;
         }
 
@@ -52,24 +54,29 @@ namespace App_API.Controllers
             }
 
             // Step 1: Get all personRowKeys that have at least one event with the filterRole
+            // Also collect the index entities themselves for ETag generation
             var personRowKeysWithRole = new HashSet<string>();
-            await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.Eq("Role", filterRole)))
+            var indexEntitiesWithRole = new List<TableEntity>();
+            try
             {
-                personRowKeysWithRole.Add(e.PartitionKey);
-            }
-
-            // Step 2: For each qualifying person, count ALL their events (both Driver and CoDriver)
-            var personEventCounts = new Dictionary<string, int>();
-            foreach (var personRowKey in personRowKeysWithRole)
-            {
-                await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.PartitionKeyEq(personRowKey)))
+                await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.Eq("Role", filterRole)))
                 {
-                    if (personEventCounts.ContainsKey(personRowKey))
-                        personEventCounts[personRowKey]++;
-                    else
-                        personEventCounts[personRowKey] = 1;
+                    personRowKeysWithRole.Add(e.PartitionKey);
+                    indexEntitiesWithRole.Add(e);
                 }
             }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to query tblPersonEventIndex for Role={FilterRole}", filterRole);
+                return StatusCode(500, "Failed to load person directory data");
+            }
+
+            // Step 2: Count ALL events for each person using batched queries
+            // Batch-fetch all entities for the personRowKeys, grouped by PartitionKey to count events per person
+            var personEventCounts = await _batchService.BatchCountEventsByPartitionKeyAsync(
+                TableNames.tblPersonEventIndex,
+                personRowKeysWithRole,
+                HttpContext.RequestAborted);
 
             // Batch fetch all person details in one or few queries
             var personDetails = new Dictionary<string, (string FirstName, string Surname, string Country, string Region, string? Nickname, NicknamePosition? NicknamePosition)>(StringComparer.OrdinalIgnoreCase);
@@ -138,13 +145,8 @@ namespace App_API.Controllers
             var response = new { count = totalCount, items = pagedItems };
 
             // People directory is reference data
-            // We need entities for ETag - use the person index entries we fetched
-            var indexEntities = new List<TableEntity>();
-            await foreach (var e in _personIndexClient.QueryAsync<TableEntity>(filter: ODataFilter.Eq("Role", filterRole)))
-            {
-                indexEntities.Add(e);
-            }
-            return CachedResult(response, indexEntities, isLiveData: false);
+            // We need entities for ETag - reuse the index entities we collected in Step 1
+            return CachedResult(response, indexEntitiesWithRole, isLiveData: false);
         }
 
         /// <summary>

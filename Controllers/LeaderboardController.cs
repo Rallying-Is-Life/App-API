@@ -332,7 +332,7 @@ namespace App_API.Controllers
             foreach (var sr in stageResults)
             {
                 bool hasStageInfo = stagesDict.TryGetValue(sr.StageSequenceInt, out var stageInfo);
-                var isPenaltyOnly = sr.StageSequenceInt == 0 && 
+                var isPenaltyOnly = sr.StageSequenceInt == 0 &&
                                    (string.Equals(sr.StageType, "RoadSection", StringComparison.OrdinalIgnoreCase) ||
                                     string.Equals(sr.StageType, "Service", StringComparison.OrdinalIgnoreCase));
                 if (!hasStageInfo)
@@ -341,10 +341,10 @@ namespace App_API.Controllers
                     stageInfo = (string.Empty, string.Empty, null, null);
                 }
                 stagePositions.TryGetValue(sr.StageSequenceInt, out var pos);
-                
+
                 // For penalty-only entries (RoadSection/Service with stageSequence 000), use "Penalty" as stage name
                 var displayStageName = isPenaltyOnly ? "Penalty" : stageInfo.StageName;
-                
+
                 stages.Add(new
                 {
                     stageSequence = sr.StageSequenceInt,

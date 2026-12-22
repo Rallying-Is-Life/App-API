@@ -292,6 +292,75 @@ namespace App_API.Services
         }
 
         /// <summary>
+        /// Batch counts events per person across the given partition keys in tblPersonEventIndex.
+        /// Groups entities by PartitionKey and increments count per group.
+        /// Used to replace N+1 sequential partition queries with a small number of batched queries.
+        /// </summary>
+        /// <param name="tableName">Table name from TableNames.</param>
+        /// <param name="personRowKeys">Person RowKeys/PartitionKeys to count events for.</param>
+        /// <param name="ct">Cancellation token.</param>
+        /// <returns>Dictionary keyed by PartitionKey with total event count per person.</returns>
+        public async Task<Dictionary<string, int>> BatchCountEventsByPartitionKeyAsync(
+            string tableName,
+            IEnumerable<string> personRowKeys,
+            CancellationToken ct = default)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var keys = personRowKeys
+                .Where(k => !string.IsNullOrEmpty(k))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (keys.Count == 0)
+            {
+                _logger.LogDebug("BatchCountEventsByPartitionKeyAsync: empty keys for table {TableName}", tableName);
+                return result;
+            }
+
+            var client = _tableFactory.GetClient(tableName);
+            int queryCount = 0;
+            int entityCount = 0;
+
+            try
+            {
+                for (int i = 0; i < keys.Count; i += _batchSize)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    var batch = keys.Skip(i).Take(_batchSize).ToList();
+                    var orClauses = batch.Select(k => ODataFilter.PartitionKeyEq(k)).ToArray();
+                    var filter = ODataFilter.Or(orClauses);
+
+                    await foreach (var entity in client.QueryAsync<TableEntity>(filter: filter, cancellationToken: ct))
+                    {
+                        var pk = entity.PartitionKey;
+                        if (!string.IsNullOrEmpty(pk))
+                        {
+                            if (result.ContainsKey(pk))
+                                result[pk]++;
+                            else
+                                result[pk] = 1;
+                        }
+                        entityCount++;
+                    }
+                    queryCount++;
+                }
+
+                _logger.LogInformation(
+                    "BatchCountEventsByPartitionKeyAsync: table={TableName} requested={Requested} partitions={PartitionCount} entities={Entities} queries={Queries} ms={Ms}",
+                    tableName, keys.Count, result.Count, entityCount, queryCount, stopwatch.ElapsedMilliseconds);
+
+                return result;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "BatchCountEventsByPartitionKeyAsync failed: table={TableName} keys={KeyCount}", tableName, keys.Count);
+                throw;
+            }
+        }
+
+        /// <summary>
         /// Batch fetches car VRM by RowKey.
         /// Used by PersonProfileController for entries without VRM.
         /// </summary>

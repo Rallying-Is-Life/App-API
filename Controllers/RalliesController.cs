@@ -40,8 +40,7 @@ namespace App_API.Controllers
             string? year = null,
             string? country = null,
             string? region = null,
-            bool countOnly = false,
-            string? continuationToken = null)
+            bool countOnly = false)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
@@ -57,7 +56,7 @@ namespace App_API.Controllers
                     throw new ArgumentException("Search query contains invalid characters", nameof(q));
             }
 
-            // Build OData filter using the new searchable columns
+            // Build OData filter using the searchable columns
             var filterClauses = new List<string> { "PartitionKey eq 'rallyOverview'" };
 
             // Text search on EventNameLower (prefix match)
@@ -89,49 +88,27 @@ namespace App_API.Controllers
 
             var filter = string.Join(" and ", filterClauses);
 
-            // Use continuation token for server-side pagination
-            var query = _rallyClient.QueryAsync<RallyTableEntity>(
-                filter: filter,
-                maxPerPage: pageSize);
-
-            // Apply continuation token if provided
-            if (!string.IsNullOrEmpty(continuationToken))
+            // Fetch ALL matching entities, then order + page in memory.
+            // Azure Table Storage QueryAsync streams all pages internally via continuation tokens.
+            // We collect all matching records, order deterministically, then apply Skip/Take to serve page N.
+            var allMatching = new List<RallyTableEntity>();
+            await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(filter: filter))
             {
-                // Note: Azure SDK handles continuation tokens internally via the async iterator
-                // The client would need to pass the token from the previous response's @odata.nextLink
-                // For simplicity, we use offset-based pagination here since Table SDK doesn't expose tokens directly
+                allMatching.Add(r);
             }
 
-            var items = new List<RallyTableEntity>();
-            int count = 0;
+            var totalCount = allMatching.Count;
 
-            // For count-only, we need to count all matching entities
             if (countOnly)
-            {
-                await foreach (var _ in _rallyClient.QueryAsync<RallyTableEntity>(filter: filter))
-                {
-                    count++;
-                }
-                return Ok(new { count });
-            }
+                return Ok(new { count = totalCount });
 
-            // Fetch one page of results
-            await foreach (var r in query)
-            {
-                items.Add(r);
-                count++;
-                if (count >= pageSize) break;
-            }
-
-            // Also get total count for pagination info (separate query)
-            var totalCount = 0;
-            await foreach (var _ in _rallyClient.QueryAsync<RallyTableEntity>(filter: filter))
-            {
-                totalCount++;
-            }
-
-            var pagedItems = items
+            var orderedMatching = allMatching
                 .OrderByDescending(r => r.EventDate)
+                .ToList();
+
+            var pagedItems = orderedMatching
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
                 .Select(r => new RallyListItem
                 {
                     Year = r.Year,
@@ -149,7 +126,7 @@ namespace App_API.Controllers
 
             // Rally list is reference data (completed rallies are immutable)
             // Use CachedResult with the full list of entities for ETag generation
-            return CachedResult(response, items, isLiveData: false);
+            return CachedResult(response, orderedMatching, isLiveData: false);
         }
 
         private static string GetNextChar(string s)

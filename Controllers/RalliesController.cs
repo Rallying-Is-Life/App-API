@@ -40,12 +40,21 @@ namespace App_API.Controllers
             string? year = null,
             string? country = null,
             string? region = null,
-            bool countOnly = false)
+            bool countOnly = false,
+            string? sort = null)
         {
             // Validate pagination parameters
             if (page < 1) page = 1;
             if (pageSize < 1) pageSize = 1;
             if (pageSize > 100) pageSize = 100;
+
+            // Validate sort parameter
+            var sortOrder = sort?.ToLowerInvariant() switch
+            {
+                "timestamp" => "timestamp",
+                "eventdate" => "eventDate",
+                _ => "eventDate" // default
+            };
 
             // Validate search query if provided
             if (!string.IsNullOrWhiteSpace(q))
@@ -102,9 +111,10 @@ namespace App_API.Controllers
             if (countOnly)
                 return Ok(new { count = totalCount });
 
-            var orderedMatching = allMatching
-                .OrderByDescending(r => r.EventDate)
-                .ToList();
+            // Apply sorting
+            var orderedMatching = sortOrder == "timestamp"
+                ? allMatching.OrderByDescending(r => r.Timestamp).ToList()
+                : allMatching.OrderByDescending(r => r.EventDate).ToList();
 
             var pagedItems = orderedMatching
                 .Skip((page - 1) * pageSize)

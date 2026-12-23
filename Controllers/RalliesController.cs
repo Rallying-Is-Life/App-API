@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Azure.Data.Tables;
 using Azure;
 using System.Linq;
+using System;
 using App_API.Utilities;
 
 namespace App_API.Controllers
@@ -97,9 +98,6 @@ namespace App_API.Controllers
 
             var filter = string.Join(" and ", filterClauses);
 
-            // Fetch ALL matching entities, then order + page in memory.
-            // Azure Table Storage QueryAsync streams all pages internally via continuation tokens.
-            // We collect all matching records, order deterministically, then apply Skip/Take to serve page N.
             var allMatching = new List<RallyTableEntity>();
             await foreach (var r in _rallyClient.QueryAsync<RallyTableEntity>(filter: filter))
             {
@@ -112,9 +110,7 @@ namespace App_API.Controllers
                 return Ok(new { count = totalCount });
 
             // Apply sorting
-            var orderedMatching = sortOrder == "timestamp"
-                ? allMatching.OrderByDescending(r => r.Timestamp).ToList()
-                : allMatching.OrderByDescending(r => r.EventDate).ToList();
+            var orderedMatching = ApplyOrdering(allMatching, sortOrder);
 
             var pagedItems = orderedMatching
                 .Skip((page - 1) * pageSize)
@@ -137,6 +133,17 @@ namespace App_API.Controllers
             // Rally list is reference data (completed rallies are immutable)
             // Use CachedResult with the full list of entities for ETag generation
             return CachedResult(response, orderedMatching, isLiveData: false);
+        }
+
+        // Applies deterministic ordering to the rally collection.
+        // "timestamp" orders by the Azure Table Storage Timestamp (the authoritative
+        // server-side record creation/last-write time), descending.
+        // Anything else orders by EventDate descending (the pre-existing default).
+        internal static List<RallyTableEntity> ApplyOrdering(IEnumerable<RallyTableEntity> source, string sortOrder)
+        {
+            return sortOrder == "timestamp"
+                ? source.OrderByDescending(r => r.Timestamp).ToList()
+                : source.OrderByDescending(r => r.EventDate).ToList();
         }
 
         private static string GetNextChar(string s)
